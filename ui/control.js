@@ -3,8 +3,10 @@ const byId = id => document.getElementById(id);
 const screen = byId("screen");
 const ctx = screen.getContext("2d");
 const statusEl = byId("status");
+const lockStateEl = byId("lock-state");
 const KEYMAP = buildKeymap();
 let active = null;
+let targetId = null;
 
 function buildKeymap() {
   const map = {};
@@ -142,8 +144,49 @@ window.addEventListener("blur", () => { if (active) releaseKeys(active); });
 window.addEventListener("pagehide", () => stopStream(false));
 byId("stop").onclick = () => stopStream(true);
 
+function setLockState(text, cls = "") {
+  lockStateEl.textContent = text;
+  lockStateEl.className = cls;
+}
+
+function lockLabel(state) {
+  if (state === "unlocked") return "Ввод не заблокирован";
+  const pending = state.endsWith(":pending");
+  const mode = state.replace("locked:", "").replace(":pending", "");
+  const name = mode === "OPAQUE" ? "чёрный экран" : "без экрана";
+  return pending ? `Блокировка (${name}) ожидает ученика` : `Ввод заблокирован (${name})`;
+}
+
+async function refreshLockState() {
+  if (!targetId) return;
+  try {
+    const state = await invoke("input_lock_state", { id: targetId });
+    setLockState(lockLabel(state), state === "unlocked" ? "" : "ok");
+  } catch (e) {
+    setLockState(String(e), "fail");
+  }
+}
+
+async function lockInput(mode) {
+  if (!targetId) return;
+  setLockState("Применение…");
+  try {
+    const state = await invoke("input_lock", { id: targetId, mode });
+    setLockState(lockLabel(state), "ok");
+  } catch (e) {
+    setLockState(String(e), "fail");
+    refreshLockState();
+  }
+}
+
+byId("lock-transparent").onclick = () => lockInput("TRANSPARENT");
+byId("lock-opaque").onclick = () => lockInput("OPAQUE");
+byId("unlock").onclick = () => lockInput(null);
+
 function startStream(target) {
   stopStream(false);
+  targetId = target?.id || null;
+  refreshLockState();
   if (!target?.id) {
     setStatus("Не выбран компьютер", "fail");
     return;

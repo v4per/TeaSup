@@ -91,7 +91,7 @@ pub async fn request(env: Envelope) -> Envelope {
 
 /// Start a worker in `sid` and exchange the first request. `interactive` selects
 /// plain child spawn (same session) vs. WTS/winlogon spawn (Session 0 service).
-async fn start(
+pub(crate) async fn start(
     env: &Envelope,
     sid: u32,
     interactive: bool,
@@ -228,7 +228,7 @@ pub async fn relay(conn: quinn::Connection, mut send: quinn::SendStream, env: En
 }
 
 /// True when the service itself runs in an interactive session (`--monitor`).
-fn is_interactive() -> bool {
+pub(crate) fn is_interactive() -> bool {
     let mut sid = 0u32;
     unsafe { windows::Win32::System::RemoteDesktop::ProcessIdToSessionId(std::process::id(), &mut sid) }
         .is_ok()

@@ -15,6 +15,30 @@ pub use pb::{
     Response,
 };
 
+/// Input lock modes (`input.lock` payload): plain hook lock vs. black overlay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockMode {
+    Transparent,
+    Opaque,
+}
+
+impl LockMode {
+    pub fn parse(bytes: &[u8]) -> Option<Self> {
+        match bytes.trim_ascii() {
+            b"TRANSPARENT" => Some(Self::Transparent),
+            b"OPAQUE" => Some(Self::Opaque),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Transparent => "TRANSPARENT",
+            Self::Opaque => "OPAQUE",
+        }
+    }
+}
+
 /// Build a request envelope.
 pub fn request(module: &str, action: &str, payload: Vec<u8>) -> Envelope {
     Envelope {

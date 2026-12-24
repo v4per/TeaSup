@@ -181,6 +181,47 @@ async fn monitor(
     result
 }
 
+async fn agent_addr(state: &AppState, id: &str) -> Result<std::net::SocketAddr, String> {
+    let agent = state.core.get_agent(id).await.ok_or("unknown agent")?;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        MasterCore::resolve_agent(&agent),
+    )
+    .await
+    .map_err(|_| "resolve timeout".to_string())?
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn input_lock(state: State<'_, AppState>, id: String, mode: Option<String>) -> Result<String, String> {
+    let addr = agent_addr(&state, &id).await?;
+    let mode = match mode.as_deref() {
+        None => None,
+        Some("TRANSPARENT") => Some(teasup_protocol::LockMode::Transparent),
+        Some("OPAQUE") => Some(teasup_protocol::LockMode::Opaque),
+        Some(other) => return Err(format!("unknown lock mode: {other}")),
+    };
+    tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        state.core.set_input_lock(addr, mode),
+    )
+    .await
+    .map_err(|_| "input lock timeout".to_string())?
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn input_lock_state(state: State<'_, AppState>, id: String) -> Result<String, String> {
+    let addr = agent_addr(&state, &id).await?;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        state.core.input_lock_state(addr),
+    )
+    .await
+    .map_err(|_| "input state timeout".to_string())?
+    .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn open_control(app: tauri::AppHandle, id: String, name: String) -> Result<(), String> {
     let target = serde_json::json!({ "id": id, "name": name }).to_string();
@@ -309,6 +350,8 @@ fn main() {
             control,
             control_input,
             stop_control,
+            input_lock,
+            input_lock_state,
             open_control,
             list_agents,
             add_agent,

@@ -2,6 +2,7 @@
 //! executes only the session-scoped modules on its allow-list.
 
 mod input;
+mod lock;
 mod monitor;
 use teasup_common::{Error, Result};
 use teasup_ipc::{pipe_name, recv_frame, send_frame};
@@ -42,7 +43,18 @@ pub fn dispatch(env: &Envelope, payload: &[u8]) -> Envelope {
                 Ok(()) => (0, "ok".into(), Vec::new()),
                 Err(e) => (-1, e.to_string(), Vec::new()),
             },
-            (module::INPUT, action::STATE) => (0, "idle".into(), b"idle".to_vec()),
+            (module::INPUT, action::LOCK) => match teasup_protocol::LockMode::parse(payload) {
+                Some(mode) => match lock::lock(mode) {
+                    Ok(()) => (0, "locked".into(), lock::state_text().into_bytes()),
+                    Err(e) => (-1, e.to_string(), Vec::new()),
+                },
+                None => (-1, "expected TRANSPARENT or OPAQUE".into(), Vec::new()),
+            },
+            (module::INPUT, action::UNLOCK) => {
+                lock::unlock();
+                (0, "unlocked".into(), b"unlocked".to_vec())
+            }
+            (module::INPUT, action::STATE) => (0, "state".into(), lock::state_text().into_bytes()),
             (module::CAPTURE, action::MONITORS) => {
                 let text = teasup_capture::monitors()
                     .iter()

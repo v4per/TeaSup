@@ -56,6 +56,36 @@ fn dispatch_lists_monitors() {
 }
 
 #[test]
+fn dispatch_handles_input_lock_commands_without_hooks() {
+    let env = teasup_protocol::request(module::INPUT, action::LOCK, b"opaque".to_vec());
+    match dispatch(&env, b"opaque").body {
+        Some(teasup_protocol::pb::envelope::Body::Response(r)) => {
+            assert_eq!(r.code, -1);
+            assert_eq!(r.message, "expected TRANSPARENT or OPAQUE");
+        }
+        _ => panic!("expected response"),
+    }
+    let env = teasup_protocol::request(module::INPUT, action::UNLOCK, vec![]);
+    match dispatch(&env, b"").body {
+        Some(teasup_protocol::pb::envelope::Body::Response(r)) => assert_eq!(r.code, 0),
+        _ => panic!("expected response"),
+    }
+    let env = teasup_protocol::request(module::INPUT, action::STATE, vec![]);
+    match dispatch(&env, b"").body {
+        Some(teasup_protocol::pb::envelope::Body::Response(r)) => {
+            assert_eq!(r.code, 0);
+            assert_eq!(r.payload, b"unlocked");
+        }
+        _ => panic!("expected response"),
+    }
+    let env = teasup_protocol::request(module::INPUT, action::INJECT, vec![0xFF]);
+    match dispatch(&env, &[0xFF]).body {
+        Some(teasup_protocol::pb::envelope::Body::Response(r)) => assert_eq!(r.code, -1),
+        _ => panic!("expected response"),
+    }
+}
+
+#[test]
 fn hello_frame_carries_session_and_token() {
     let f = hello_frame(3, "tok-123");
     match f.body {

@@ -156,6 +156,22 @@ impl ControlInput {
     }
 }
 
+/// Send one request and return the response payload; non-zero code is an error.
+pub async fn command(
+    conn: &quinn::Connection,
+    module: &str,
+    action: &str,
+    payload: Vec<u8>,
+) -> Result<Vec<u8>> {
+    let env = teasup_protocol::request(module, action, payload);
+    let resp = send_request(conn, &env).await?;
+    match resp.body {
+        Some(teasup_protocol::pb::envelope::Body::Response(r)) if r.code == 0 => Ok(r.payload),
+        Some(teasup_protocol::pb::envelope::Body::Response(r)) => Err(Error::Protocol(r.message)),
+        _ => Err(Error::Protocol("unexpected response".into())),
+    }
+}
+
 /// Send one `input.inject` request over an active control connection.
 pub async fn send_input(conn: &quinn::Connection, event: ControlInput) -> Result<()> {
     let mut payload = Vec::new();
@@ -163,13 +179,32 @@ pub async fn send_input(conn: &quinn::Connection, event: ControlInput) -> Result
         .to_proto()
         .encode(&mut payload)
         .map_err(|e| Error::Protocol(e.to_string()))?;
-    let env = teasup_protocol::request(module::INPUT, action::INJECT, payload);
-    let resp = send_request(conn, &env).await?;
-    match resp.body {
-        Some(teasup_protocol::pb::envelope::Body::Response(r)) if r.code == 0 => Ok(()),
-        Some(teasup_protocol::pb::envelope::Body::Response(r)) => Err(Error::Protocol(r.message)),
-        _ => Err(Error::Protocol("unexpected response".into())),
-    }
+    command(conn, module::INPUT, action::INJECT, payload).await?;
+    Ok(())
+}
+
+/// Lock physical input (`TRANSPARENT` or `OPAQUE`) and return the lock state.
+pub async fn lock_input(conn: &quinn::Connection, mode: teasup_protocol::LockMode) -> Result<String> {
+    let payload = command(
+        conn,
+        module::INPUT,
+        action::LOCK,
+        mode.as_str().as_bytes().to_vec(),
+    )
+    .await?;
+    Ok(String::from_utf8_lossy(&payload).into_owned())
+}
+
+/// Release the input lock and return the lock state.
+pub async fn unlock_input(conn: &quinn::Connection) -> Result<String> {
+    let payload = command(conn, module::INPUT, action::UNLOCK, Vec::new()).await?;
+    Ok(String::from_utf8_lossy(&payload).into_owned())
+}
+
+/// Query the lock state (`unlocked` or `locked:<MODE>[:pending]`).
+pub async fn input_lock_state(conn: &quinn::Connection) -> Result<String> {
+    let payload = command(conn, module::INPUT, action::STATE, Vec::new()).await?;
+    Ok(String::from_utf8_lossy(&payload).into_owned())
 }
 
 /// Master state: identities, pinned peer cert, catalog, live connections.
@@ -351,8 +386,8 @@ impl MasterCore {
         send_request(conn, env).await
     }
 
-    /// Separate transport lifetime: closing the preview never closes a ping connection.
-    pub async fn monitor(&self, addr: SocketAddr) -> Result<Monitor> {
+    /// Fresh pinned, authenticated connection to `addr` (separate lifetime).
+    async fn connect(&self, addr: SocketAddr) -> Result<quinn::Connection> {
         let pin = self
             .pinned_service_cert
             .as_deref()
@@ -360,6 +395,12 @@ impl MasterCore {
         let ep = client_endpoint(&self.master_tls, pin)?;
         let conn = connect(&ep, addr).await?;
         teasup_transport::authenticate(&conn, &self.master_id.fingerprint()).await?;
+        Ok(conn)
+    }
+
+    /// Separate transport lifetime: closing the preview never closes a ping connection.
+    pub async fn monitor(&self, addr: SocketAddr) -> Result<Monitor> {
+        let conn = self.connect(addr).await?;
         let monitor = Monitor(conn);
         start_capture(self, &monitor.0, "preview", "MONITOR", 480, 3).await?;
         Ok(monitor)
@@ -368,15 +409,32 @@ impl MasterCore {
     /// Open a control stream: 1280-wide 15 fps CONTROL frames plus `input.inject`
     /// on the same connection.
     pub async fn control(&self, addr: SocketAddr) -> Result<Control> {
-        let pin = self
-            .pinned_service_cert
-            .as_deref()
-            .ok_or_else(|| Error::Crypto("missing pin".into()))?;
-        let ep = client_endpoint(&self.master_tls, pin)?;
-        let conn = connect(&ep, addr).await?;
-        teasup_transport::authenticate(&conn, &self.master_id.fingerprint()).await?;
+        let conn = self.connect(addr).await?;
         start_capture(self, &conn, "control", "CONTROL", 1280, 15).await?;
         Ok(Control(conn))
+    }
+
+    /// Lock or unlock physical input on an agent (no capture stream needed).
+    pub async fn set_input_lock(
+        &self,
+        addr: SocketAddr,
+        mode: Option<teasup_protocol::LockMode>,
+    ) -> Result<String> {
+        let conn = self.connect(addr).await?;
+        let result = match mode {
+            Some(mode) => lock_input(&conn, mode).await,
+            None => unlock_input(&conn).await,
+        };
+        conn.close(0u32.into(), b"input lock");
+        result
+    }
+
+    /// Query the agent's input lock state.
+    pub async fn input_lock_state(&self, addr: SocketAddr) -> Result<String> {
+        let conn = self.connect(addr).await?;
+        let result = input_lock_state(&conn).await;
+        conn.close(0u32.into(), b"input state");
+        result
     }
 
     /// Ping an agent by address; returns `ok` and the response message.
@@ -630,5 +688,17 @@ impl Control {
 
     pub async fn input(&self, event: ControlInput) -> Result<()> {
         send_input(&self.0, event).await
+    }
+
+    pub async fn lock(&self, mode: teasup_protocol::LockMode) -> Result<String> {
+        lock_input(&self.0, mode).await
+    }
+
+    pub async fn unlock(&self) -> Result<String> {
+        unlock_input(&self.0).await
+    }
+
+    pub async fn lock_state(&self) -> Result<String> {
+        input_lock_state(&self.0).await
     }
 }

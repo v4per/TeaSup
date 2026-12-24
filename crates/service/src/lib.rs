@@ -13,6 +13,7 @@ use teasup_transport::{framing, server_endpoint};
 
 pub mod auth;
 pub mod discovery;
+pub mod reconcile;
 pub mod session;
 
 pub struct ServiceConfig {
@@ -105,12 +106,18 @@ fn decode(bytes: &[u8]) -> Result<Envelope> {
 ///
 /// Capture requests target `session` when given (`--monitor`), otherwise the
 /// first active interactive session (the SCM service runs in Session 0).
-pub async fn serve_connection(conn: quinn::Connection, auth: Auth, session: Option<u32>) {
+pub async fn serve_connection(
+    conn: quinn::Connection,
+    auth: Auth,
+    session: Option<u32>,
+    lock: Arc<reconcile::Reconcile>,
+) {
     let authed = Arc::new(AtomicBool::new(false));
     while let Ok((mut send, mut recv)) = conn.accept_bi().await {
         let conn2 = conn.clone();
         let auth = auth.clone();
         let authed = authed.clone();
+        let lock = lock.clone();
         tokio::spawn(async move {
             let req_bytes = match framing::read_frame(&mut recv, CONTROL_MAX).await {
                 Ok(b) => b,
@@ -154,7 +161,7 @@ pub async fn serve_connection(conn: quinn::Connection, auth: Auth, session: Opti
             if env.module == module::INPUT
                 && matches!(env.body, Some(teasup_protocol::pb::envelope::Body::Request(_)))
             {
-                let resp = monitor::request(env).await;
+                let resp = input_dispatch(&env, &payload, &lock).await;
                 if let Ok(out) = encode(&resp) {
                     let _ = framing::write_frame(&mut send, &out, CONTROL_MAX).await;
                     let _ = send.finish();
@@ -199,6 +206,71 @@ pub async fn serve_connection(conn: quinn::Connection, auth: Auth, session: Opti
     }
 }
 
+/// Route `input.*`: `inject` goes to the active capture worker, while
+/// `lock`/`unlock`/`state` are owned by the persistent lock supervisor.
+async fn input_dispatch(env: &Envelope, payload: &[u8], lock: &reconcile::Reconcile) -> Envelope {
+    use teasup_protocol::LockMode;
+    let routed = |mut resp: Envelope| {
+        resp.module = env.module.clone();
+        resp.action = env.action.clone();
+        resp
+    };
+    match env.action.as_str() {
+        action::INJECT => monitor::request(env.clone()).await,
+        action::LOCK => match LockMode::parse(payload) {
+            Some(mode) => match lock.lock(mode).await {
+                Ok(()) => routed(teasup_protocol::response(
+                    &env.request_id,
+                    0,
+                    "locked",
+                    lock.state().await.into_bytes(),
+                )),
+                Err(e) => routed(teasup_protocol::response(
+                    &env.request_id,
+                    -1,
+                    &e.to_string(),
+                    vec![],
+                )),
+            },
+            None => routed(teasup_protocol::response(
+                &env.request_id,
+                -1,
+                "expected TRANSPARENT or OPAQUE",
+                vec![],
+            )),
+        },
+        action::UNLOCK => match lock.unlock().await {
+            Ok(()) => routed(teasup_protocol::response(
+                &env.request_id,
+                0,
+                "unlocked",
+                b"unlocked".to_vec(),
+            )),
+            Err(e) => routed(teasup_protocol::response(
+                &env.request_id,
+                -1,
+                &e.to_string(),
+                vec![],
+            )),
+        },
+        action::STATE => {
+            let state = lock.state().await;
+            routed(teasup_protocol::response(
+                &env.request_id,
+                0,
+                "state",
+                state.into_bytes(),
+            ))
+        }
+        _ => routed(teasup_protocol::response(
+            &env.request_id,
+            -1,
+            "unsupported input action",
+            vec![],
+        )),
+    }
+}
+
 /// Run the QUIC service loop until the process is terminated.
 pub async fn run(cfg: ServiceConfig) -> Result<()> {
     listen(cfg, None).await
@@ -239,10 +311,16 @@ async fn listen(cfg: ServiceConfig, session: Option<u32>) -> Result<()> {
         }
     };
 
+    let lock = Arc::new(reconcile::Reconcile::new(
+        cfg.keys_dir.join("state.json"),
+        session,
+    ));
+    lock.spawn_supervisor();
+
     while let Some(incoming) = ep.accept().await {
         if let Ok(conn) = incoming.await {
             tracing::info!(peer = %conn.remote_address(), "client connected");
-            tokio::spawn(serve_connection(conn, auth.clone(), session));
+            tokio::spawn(serve_connection(conn, auth.clone(), session, lock.clone()));
         }
     }
     Ok(())

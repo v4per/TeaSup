@@ -76,10 +76,14 @@ async fn master_ping_roundtrip() {
     let ep = server_endpoint(addr, &service_tls, &master_tls.cert_der).unwrap();
     let bound = ep.local_addr().unwrap();
     let auth = teasup_service::Auth::new(&dir, &master_id).unwrap();
+    let lock = std::sync::Arc::new(teasup_service::reconcile::Reconcile::new(
+        dir.join("state.json"),
+        None,
+    ));
     let _server = tokio::spawn(async move {
         if let Some(incoming) = ep.accept().await {
             if let Ok(conn) = incoming.await {
-                serve_connection(conn, auth, None).await;
+                serve_connection(conn, auth, None, lock).await;
             }
         }
     });
@@ -242,6 +246,67 @@ async fn desktop_control_roundtrip() {
         std::fs::remove_file(dir.join(file)).unwrap();
     }
     std::fs::remove_dir(dir).unwrap();
+}
+
+#[tokio::test]
+#[ignore = "interactive Windows desktop; locks physical input briefly"]
+async fn desktop_input_lock_roundtrip() {
+    use std::time::Duration;
+    let dir = std::env::temp_dir().join(format!("teasup-lock-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let core = MasterCore::new(&dir).unwrap();
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let addr = socket.local_addr().unwrap();
+    drop(socket);
+    let exe = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/teasup-service.exe");
+    let mut service = tokio::process::Command::new(exe)
+        .args(["--monitor", "--listen", &addr.to_string(), "--keys-dir"])
+        .arg(&dir)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(30), async {
+        let initial = core.input_lock_state(addr).await.unwrap();
+        let locked = core
+            .set_input_lock(addr, Some(teasup_protocol::LockMode::Transparent))
+            .await
+            .unwrap();
+        let live = core.input_lock_state(addr).await.unwrap();
+        let unlocked = core.set_input_lock(addr, None).await.unwrap();
+        // OPAQUE briefly shows the topmost black overlay over the primary monitor.
+        let opaque = core
+            .set_input_lock(addr, Some(teasup_protocol::LockMode::Opaque))
+            .await
+            .unwrap();
+        let opaque_live = core.input_lock_state(addr).await.unwrap();
+        let opaque_unlocked = core.set_input_lock(addr, None).await.unwrap();
+        (
+            initial,
+            locked,
+            live,
+            unlocked,
+            opaque,
+            opaque_live,
+            opaque_unlocked,
+        )
+    })
+    .await;
+    // Never leave the test machine locked if a step above failed or timed out.
+    let _ = core.set_input_lock(addr, None).await;
+    let _ = service.kill().await;
+    let (initial, locked, live, unlocked, opaque, opaque_live, opaque_unlocked) = result.unwrap();
+    assert_eq!(initial, "unlocked");
+    assert_eq!(locked, "locked:TRANSPARENT");
+    assert_eq!(live, "locked:TRANSPARENT");
+    assert_eq!(unlocked, "unlocked");
+    assert_eq!(opaque, "locked:OPAQUE");
+    assert_eq!(opaque_live, "locked:OPAQUE");
+    assert_eq!(opaque_unlocked, "unlocked");
+    assert!(!dir.join("state.json").exists());
+    for file in ["master.seed", "service.seed"] {
+        let _ = std::fs::remove_file(dir.join(file));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]

@@ -21,6 +21,29 @@ fn dispatch_ping_returns_pong() {
     }
 }
 
+async fn input_ask(
+    conn: &quinn::Connection,
+    action_name: &str,
+    payload: Vec<u8>,
+) -> teasup_protocol::Envelope {
+    let (mut send, mut recv) = conn.open_bi().await.unwrap();
+    let env = teasup_protocol::request(module::INPUT, action_name, payload);
+    let mut bytes = Vec::new();
+    env.encode(&mut bytes).unwrap();
+    framing::write_frame(&mut send, &bytes, CONTROL_MAX)
+        .await
+        .unwrap();
+    send.finish().unwrap();
+    let reply = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        framing::read_frame(&mut recv, CONTROL_MAX),
+    )
+    .await
+    .expect("read timeout")
+    .unwrap();
+    teasup_protocol::Envelope::decode(reply.as_slice()).unwrap()
+}
+
 async fn spawn_server(
     dir: &std::path::Path,
 ) -> (SocketAddr, TlsIdentity, TlsIdentity, tokio::task::JoinHandle<()>) {
@@ -31,10 +54,14 @@ async fn spawn_server(
     let ep = server_endpoint(addr, &service_tls, &master_tls.cert_der).unwrap();
     let bound = ep.local_addr().unwrap();
     let auth = Auth::new(dir, &master_id).unwrap();
+    let lock = std::sync::Arc::new(teasup_service::reconcile::Reconcile::new(
+        dir.join("state.json"),
+        None,
+    ));
     let server = tokio::spawn(async move {
         if let Some(incoming) = ep.accept().await {
             if let Ok(conn) = incoming.await {
-                serve_connection(conn, auth, None).await;
+                serve_connection(conn, auth, None, lock).await;
             }
         }
     });
@@ -149,6 +176,26 @@ async fn quic_service_ping_roundtrip() {
         Some(teasup_protocol::pb::envelope::Body::Response(r)) => {
             assert_eq!(r.code, -1);
             assert_eq!(r.message, "no active capture session");
+        }
+        _ => panic!("expected response"),
+    }
+
+    // input.state is read-only and input.lock rejects unknown mode text without
+    // touching any hooks (no physical input is locked by this test).
+    let state = input_ask(&conn, action::STATE, vec![]).await;
+    let bad_lock = input_ask(&conn, action::LOCK, b"opaque".to_vec()).await;
+    match state.body {
+        Some(teasup_protocol::pb::envelope::Body::Response(r)) => {
+            assert_eq!(r.code, 0);
+            assert_eq!(r.message, "state");
+            assert_eq!(r.payload, b"unlocked");
+        }
+        _ => panic!("expected response"),
+    }
+    match bad_lock.body {
+        Some(teasup_protocol::pb::envelope::Body::Response(r)) => {
+            assert_eq!(r.code, -1);
+            assert_eq!(r.message, "expected TRANSPARENT or OPAQUE");
         }
         _ => panic!("expected response"),
     }

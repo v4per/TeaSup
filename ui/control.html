@@ -23,12 +23,16 @@
   <header>
     <h1 id="title">Управление</h1>
     <button id="stop" type="button">Остановить</button>
+    <button id="lock-transparent" type="button">Блокировать ввод</button>
+    <button id="lock-opaque" type="button">Блокировать экран</button>
+    <button id="unlock" type="button">Разблокировать</button>
+    <span id="lock-state" role="status" aria-live="polite"></span>
     <span id="status" role="status" aria-live="polite">Ожидание…</span>
   </header>
   <main>
     <canvas id="screen" tabindex="0" aria-label="Экран ученика для управления"></canvas>
   </main>
-  <footer id="hint">Кликните по изображению и управляйте мышью и клавиатурой. Клавиши передаются аппаратными скан-кодами, поэтому раскладка ученика не меняется; при потере фокуса зажатые клавиши отпускаются.</footer>
+  <footer id="hint">Кликните по изображению и управляйте мышью и клавиатурой. Клавиши передаются аппаратными скан-кодами, поэтому раскладка ученика не меняется; при потере фокуса зажатые клавиши отпускаются. Блокировка ввода действует и после закрытия окна, пока её не снимут; secure desktop (UAC, Ctrl+Alt+Del) не блокируется.</footer>
   <script type="module" src="./control.js"></script>
 </body>
 </html>
