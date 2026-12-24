@@ -38,6 +38,24 @@ fn dispatch_accepts_capture_start() {
 }
 
 #[test]
+fn dispatch_lists_monitors() {
+    let env = teasup_protocol::request(module::CAPTURE, action::MONITORS, vec![]);
+    let resp = dispatch(&env, b"");
+    match resp.body {
+        Some(teasup_protocol::pb::envelope::Body::Response(r)) => {
+            assert_eq!(r.code, 0);
+            for line in String::from_utf8(r.payload).unwrap().lines() {
+                let f: Vec<_> = line.split('|').collect();
+                assert_eq!(f.len(), 7, "{line}");
+                assert!(f[1].parse::<u32>().unwrap() > 0, "{line}");
+                assert!(f[2].parse::<u32>().unwrap() > 0, "{line}");
+            }
+        }
+        _ => panic!("expected response"),
+    }
+}
+
+#[test]
 fn hello_frame_carries_session_and_token() {
     let f = hello_frame(3, "tok-123");
     match f.body {
@@ -90,11 +108,28 @@ async fn worker_serve_handshake_and_request() {
     assert_eq!(env.action, action::HELLO);
     assert_eq!(env.meta.get("session_id").map(String::as_str), Some("1"));
 
-    // 2. send capture.start request
+    // 2. capture.monitors is answered by dispatch (not treated as start/stop)
+    let mon = teasup_protocol::request(module::CAPTURE, action::MONITORS, vec![]);
+    let frame = teasup_protocol::IpcFrame {
+        seq: 1,
+        body: Some(teasup_protocol::pb::ipc_frame::Body::Envelope(mon)),
+    };
+    teasup_ipc::send_frame(&mut srv, &frame).await.unwrap();
+    let reply = teasup_ipc::recv_frame(&mut srv).await.unwrap();
+    let resp = match reply.body.unwrap() {
+        teasup_protocol::pb::ipc_frame::Body::Envelope(e) => e,
+        _ => panic!("expected envelope"),
+    };
+    match resp.body {
+        Some(teasup_protocol::pb::envelope::Body::Response(r)) => assert_eq!(r.code, 0, "{}", r.message),
+        _ => panic!("expected response"),
+    }
+
+    // 3. send capture.start request
     let req = teasup_protocol::request(module::CAPTURE, action::START, b"s|MONITOR|320|3".to_vec());
     let bytes = req.encode_to_vec();
     let frame = teasup_protocol::IpcFrame {
-        seq: 1,
+        seq: 2,
         body: Some(teasup_protocol::pb::ipc_frame::Body::Envelope(
             teasup_protocol::Envelope::decode(bytes.as_slice()).unwrap(),
         )),

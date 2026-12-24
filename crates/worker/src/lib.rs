@@ -38,6 +38,26 @@ pub fn dispatch(env: &Envelope, payload: &[u8]) -> Envelope {
                 Err(e) => (-1, e.to_string(), Vec::new()),
             },
             (module::INPUT, action::STATE) => (0, "idle".into(), b"idle".to_vec()),
+            (module::CAPTURE, action::MONITORS) => {
+                let text = teasup_capture::monitors()
+                    .iter()
+                    .map(|m| {
+                        format!(
+                            "{}|{}|{}|{}|{}|{}|{}",
+                            m.index,
+                            m.width,
+                            m.height,
+                            m.x,
+                            m.y,
+                            u8::from(m.primary),
+                            m.name
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                (0, "monitors".into(), text.into_bytes())
+            }
+            (module::CAPTURE, _) => (-1, "unsupported capture action".into(), Vec::new()),
             (_, action::PING) => (0, "pong".into(), b"pong".to_vec()),
             _ => (0, "ok".into(), payload.to_vec()),
         }
@@ -129,14 +149,7 @@ where
                     action::STOP => {
                         capture.take();
                     }
-                    _ => {
-                        resp = teasup_protocol::response(
-                            &env.request_id,
-                            -1,
-                            "unsupported capture action",
-                            vec![],
-                        )
-                    }
+                    _ => {}
                 }
             }
             let reply = IpcFrame {

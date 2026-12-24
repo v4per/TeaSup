@@ -152,11 +152,23 @@ pub async fn serve_connection(conn: quinn::Connection, auth: Auth, session: Opti
             }
             if let Some(sid) = session {
                 if env.module == module::CAPTURE
-                    && env.action == action::START
                     && matches!(env.body, Some(teasup_protocol::pb::envelope::Body::Request(_)))
                 {
-                    monitor::relay(conn2, send, env, sid).await;
-                    return;
+                    match env.action.as_str() {
+                        action::START => {
+                            monitor::relay(conn2, send, env, sid).await;
+                            return;
+                        }
+                        action::MONITORS => {
+                            let resp = monitor::call(env, sid).await;
+                            if let Ok(out) = encode(&resp) {
+                                let _ = framing::write_frame(&mut send, &out, CONTROL_MAX).await;
+                                let _ = send.finish();
+                            }
+                            return;
+                        }
+                        _ => {}
+                    }
                 }
             }
             let resp = dispatch(&env, &payload);

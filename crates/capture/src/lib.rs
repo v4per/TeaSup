@@ -7,6 +7,31 @@
 use teasup_common::{Error, Result};
 use teasup_video::BgraFrame;
 
+/// A desktop output available for capture. `index` matches the monitor
+/// argument of [`DxgiCapturer::with_monitor`] and the capture start payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MonitorInfo {
+    pub index: u32,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub x: i32,
+    pub y: i32,
+    pub primary: bool,
+}
+
+/// Enumerate attached desktop outputs in DXGI order (index 0 is the first).
+pub fn monitors() -> Vec<MonitorInfo> {
+    #[cfg(windows)]
+    {
+        dxgi::monitors()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
 /// A screen capturer that can produce a BGRA frame on demand.
 pub trait Capturer {
     /// Grab the next frame, waiting up to `timeout_ms` for an update.
@@ -27,11 +52,72 @@ mod dxgi {
         D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
     };
     use windows::Win32::Graphics::Dxgi::{
-        CreateDXGIFactory1, IDXGIFactory1, IDXGIOutput1, IDXGIOutputDuplication, IDXGIResource,
+        CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory1, IDXGIOutput1, IDXGIOutputDuplication, IDXGIResource,
         DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO,
     };
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITORINFOEXW};
+
+    fn outputs() -> Result<Vec<(IDXGIAdapter, IDXGIOutput1)>> {
+        unsafe {
+            let factory: IDXGIFactory1 =
+                CreateDXGIFactory1().map_err(|e| Error::Internal(format!("CreateDXGIFactory1: {e}")))?;
+            let mut found = Vec::new();
+            let mut a = 0;
+            while let Ok(adapter1) = factory.EnumAdapters1(a) {
+                a += 1;
+                let adapter: IDXGIAdapter = adapter1
+                    .cast()
+                    .map_err(|e| Error::Internal(format!("adapter cast: {e}")))?;
+                let mut o = 0;
+                while let Ok(output) = adapter.EnumOutputs(o) {
+                    o += 1;
+                    let Ok(output1) = output.cast::<IDXGIOutput1>() else {
+                        continue;
+                    };
+                    if let Ok(desc) = output1.GetDesc() {
+                        if desc.AttachedToDesktop.as_bool() {
+                            found.push((adapter.clone(), output1));
+                        }
+                    }
+                }
+            }
+            Ok(found)
+        }
+    }
+
+    pub fn monitors() -> Vec<MonitorInfo> {
+        let Ok(found) = outputs() else {
+            return Vec::new();
+        };
+        found
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (_, output))| {
+                // SAFETY: `output` is a live DXGI output for the duration of the loop.
+                let desc = unsafe { output.GetDesc() }.ok()?;
+                let r = desc.DesktopCoordinates;
+                let mut mi = MONITORINFOEXW::default();
+                mi.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+                // MONITORINFOF_PRIMARY is 1 (windows crate does not export the constant).
+                let primary = unsafe { GetMonitorInfoW(desc.Monitor, &mut mi.monitorInfo) }.as_bool()
+                    && (mi.monitorInfo.dwFlags & 1) != 0;
+                Some(MonitorInfo {
+                    index: i as u32,
+                    name: String::from_utf16_lossy(&desc.DeviceName)
+                        .trim_end_matches('\0')
+                        .to_string(),
+                    width: (r.right - r.left).max(0) as u32,
+                    height: (r.bottom - r.top).max(0) as u32,
+                    x: r.left,
+                    y: r.top,
+                    primary,
+                })
+            })
+            .collect()
+    }
 
     pub struct DxgiCapturer {
+        monitor: u32,
         dupl: Option<IDXGIOutputDuplication>,
         device: Option<ID3D11Device>,
         context: Option<ID3D11DeviceContext>,
@@ -42,7 +128,12 @@ mod dxgi {
 
     impl DxgiCapturer {
         pub fn new() -> Self {
+            Self::with_monitor(0)
+        }
+
+        pub fn with_monitor(monitor: u32) -> Self {
             Self {
+                monitor,
                 dupl: None,
                 device: None,
                 context: None,
@@ -57,20 +148,11 @@ mod dxgi {
                 return Ok(());
             }
             unsafe {
-                let factory: IDXGIFactory1 =
-                    CreateDXGIFactory1().map_err(|e| Error::Internal(format!("CreateDXGIFactory1: {e}")))?;
-                let adapter1 = factory
-                    .EnumAdapters1(0)
-                    .map_err(|e| Error::Internal(format!("EnumAdapters1: {e}")))?;
-                let adapter: windows::Win32::Graphics::Dxgi::IDXGIAdapter = adapter1
-                    .cast()
-                    .map_err(|e| Error::Internal(format!("adapter cast: {e}")))?;
-                let output = adapter
-                    .EnumOutputs(0)
-                    .map_err(|e| Error::Internal(format!("EnumOutputs: {e}")))?;
-                let output1: IDXGIOutput1 = output
-                    .cast()
-                    .map_err(|e| Error::Internal(format!("IDXGIOutput1: {e}")))?;
+                let found = outputs()?;
+                let count = found.len();
+                let (adapter, output1) = found.into_iter().nth(self.monitor as usize).ok_or_else(|| {
+                    Error::InvalidInput(format!("monitor {} not found ({count} available)", self.monitor))
+                })?;
 
                 let mut device: Option<ID3D11Device> = None;
                 let mut context: Option<ID3D11DeviceContext> = None;
@@ -290,4 +372,42 @@ fn desktop_dxgi() {
     assert_eq!(cap.dimensions(), Some((f.width, f.height)));
     assert!(f.width > 0 && f.height > 0);
     println!("Desktop {}x{}, {} bytes", f.width, f.height, f.data.len());
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires an interactive desktop with attached monitors"]
+fn every_monitor_is_capturable() {
+    let list = monitors();
+    assert!(!list.is_empty(), "no attached outputs");
+    for m in &list {
+        let mut cap = DxgiCapturer::with_monitor(m.index);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let frame = loop {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "monitor {} gave no frame",
+                m.index
+            );
+            match cap.grab(300) {
+                Ok(f) => break f,
+                Err(Error::Internal(msg)) if msg == "timeout" => continue,
+                Err(e) => panic!("monitor {}: {e}", m.index),
+            }
+        };
+        assert!(frame.width > 0 && frame.height > 0);
+        println!("Monitor {} {}: {}x{}", m.index, m.name, frame.width, frame.height);
+    }
+    assert!(DxgiCapturer::with_monitor(list.len() as u32).grab(0).is_err());
+}
+
+#[test]
+fn monitor_list_is_consistent() {
+    let list = monitors();
+    for (i, m) in list.iter().enumerate() {
+        assert_eq!(m.index, i as u32);
+        assert!(m.width > 0 && m.height > 0, "{m:?}");
+        assert!(!m.name.is_empty(), "{m:?}");
+    }
+    assert!(list.iter().filter(|m| m.primary).count() <= 1);
 }

@@ -11,7 +11,7 @@ use teasup_transport::{client_endpoint, connect, framing};
 
 fn usage() {
     eprintln!(
-        "usage:\n  teasup-cli keygen <name> --dir <dir>        generate identity+self-signed cert\n  teasup-cli whoami <name> --dir <dir>        print identity fingerprint\n  teasup-cli ping <addr> --keys-dir <dir> [--service <name>] [--master <name>]\n"
+        "usage:\n  teasup-cli keygen <name> --dir <dir>        generate identity+self-signed cert\n  teasup-cli whoami <name> --dir <dir>        print identity fingerprint\n  teasup-cli ping <addr> --keys-dir <dir> [--service <name>] [--master <name>]\n  teasup-cli monitors <addr> --keys-dir <dir>  list agent monitors (index|width|height|x|y|primary|name)\n  teasup-cli preview <addr> --keys-dir <dir> [--monitor N] [--width 480] [--fps 3] [--frames 3]\n"
     );
 }
 
@@ -39,31 +39,52 @@ async fn main() -> anyhow::Result<()> {
             println!("{}", id.fingerprint());
         }
         "ping" => {
-            let addr: SocketAddr = args
-                .get(2)
-                .ok_or_else(|| anyhow::anyhow!("missing addr"))?
-                .parse()?;
-            let keys_dir = flag(&args, "--keys-dir").unwrap_or_else(|| PathBuf::from("dev-keys"));
-            let master_name = flag_string(&args, "--master").unwrap_or_else(|| "master".into());
-            let service_name = flag_string(&args, "--service").unwrap_or_else(|| "service".into());
-
-            let master_id: Identity = load_or_create(&keys_dir, &master_name)?;
-            let master_tls = TlsIdentity::from_identity(&master_id)?;
-            let service_id: Identity = load_or_create(&keys_dir, &service_name)?;
-            let service_tls = TlsIdentity::from_identity(&service_id)?;
-
-            let ep = client_endpoint(&master_tls, &service_tls.cert_der)?;
-            let conn = connect(&ep, addr).await?;
-            teasup_transport::authenticate(&conn, &master_id.fingerprint()).await?;
-            let (mut send, mut recv) = conn.open_bi().await?;
-            let env = teasup_protocol::request(module::SYSTEM, action::PING, b"ping".to_vec());
-            let mut bytes = Vec::new();
-            env.encode(&mut bytes)?;
-            framing::write_frame(&mut send, &bytes, CONTROL_MAX).await?;
-            send.finish()?;
-            let reply = framing::read_frame(&mut recv, CONTROL_MAX).await?;
-            let resp = teasup_protocol::Envelope::decode(reply.as_slice())?;
+            let (_ep, conn) = connect_agent(&args).await?;
+            let resp = request(
+                &conn,
+                teasup_protocol::request(module::SYSTEM, action::PING, b"ping".to_vec()),
+            )
+            .await?;
             println!("pong: {:?}", resp.body);
+        }
+        "monitors" => {
+            let (_ep, conn) = connect_agent(&args).await?;
+            let resp = request(
+                &conn,
+                teasup_protocol::request(module::CAPTURE, action::MONITORS, vec![]),
+            )
+            .await?;
+            let text = String::from_utf8(response_payload(resp)?)?;
+            if text.is_empty() {
+                println!("no monitors");
+            } else {
+                println!("{text}");
+            }
+        }
+        "preview" => {
+            let (_ep, conn) = connect_agent(&args).await?;
+            let monitor = flag_num(&args, "--monitor")?.unwrap_or(0u32);
+            let width = flag_num(&args, "--width")?.unwrap_or(480u32);
+            let fps = flag_num(&args, "--fps")?.unwrap_or(3u32);
+            let frames = flag_num(&args, "--frames")?.unwrap_or(3u32);
+            let payload = format!("preview|MONITOR|{width}|{fps}|{monitor}").into_bytes();
+            let resp = request(
+                &conn,
+                teasup_protocol::request(module::CAPTURE, action::START, payload),
+            )
+            .await?;
+            response_payload(resp)?;
+            for i in 0..frames {
+                let raw = teasup_transport::recv_media_once(&conn, teasup_common::limits::MEDIA_MAX).await?;
+                let frame = teasup_protocol::MediaFrame::decode(raw.as_slice())?;
+                println!(
+                    "#{i}: {} {}x{} {} bytes",
+                    frame.stream_id,
+                    frame.width,
+                    frame.height,
+                    frame.data.len()
+                );
+            }
         }
         other => {
             eprintln!("unknown command: {other}");
@@ -92,4 +113,55 @@ fn load_or_create(dir: &PathBuf, name: &str) -> anyhow::Result<Identity> {
     Ok(store::load_or_create_identity(
         &dir.join(format!("{name}.seed")).to_string_lossy(),
     )?)
+}
+
+/// Connect to an agent as the pinned master and complete `auth.hello`.
+async fn connect_agent(args: &[String]) -> anyhow::Result<(quinn::Endpoint, quinn::Connection)> {
+    let addr: SocketAddr = args
+        .get(2)
+        .ok_or_else(|| anyhow::anyhow!("missing addr"))?
+        .parse()?;
+    let keys_dir = flag(args, "--keys-dir").unwrap_or_else(|| PathBuf::from("dev-keys"));
+    let master_name = flag_string(args, "--master").unwrap_or_else(|| "master".into());
+    let service_name = flag_string(args, "--service").unwrap_or_else(|| "service".into());
+    let master_id = load_or_create(&keys_dir, &master_name)?;
+    let master_tls = TlsIdentity::from_identity(&master_id)?;
+    let service_id = load_or_create(&keys_dir, &service_name)?;
+    let service_tls = TlsIdentity::from_identity(&service_id)?;
+    let ep = client_endpoint(&master_tls, &service_tls.cert_der)?;
+    let conn = connect(&ep, addr).await?;
+    teasup_transport::authenticate(&conn, &master_id.fingerprint()).await?;
+    Ok((ep, conn))
+}
+
+async fn request(
+    conn: &quinn::Connection,
+    env: teasup_protocol::Envelope,
+) -> anyhow::Result<teasup_protocol::Envelope> {
+    let (mut send, mut recv) = conn.open_bi().await?;
+    let mut bytes = Vec::new();
+    env.encode(&mut bytes)?;
+    framing::write_frame(&mut send, &bytes, CONTROL_MAX).await?;
+    send.finish()?;
+    let reply = framing::read_frame(&mut recv, CONTROL_MAX).await?;
+    Ok(teasup_protocol::Envelope::decode(reply.as_slice())?)
+}
+
+fn response_payload(resp: teasup_protocol::Envelope) -> anyhow::Result<Vec<u8>> {
+    match resp.body {
+        Some(teasup_protocol::pb::envelope::Body::Response(r)) if r.code == 0 => Ok(r.payload),
+        Some(teasup_protocol::pb::envelope::Body::Response(r)) => {
+            anyhow::bail!("{} (code {})", r.message, r.code)
+        }
+        _ => anyhow::bail!("unexpected response"),
+    }
+}
+
+fn flag_num<T: std::str::FromStr>(args: &[String], name: &str) -> anyhow::Result<Option<T>>
+where
+    T::Err: std::error::Error + Send + Sync + 'static,
+{
+    flag_string(args, name)
+        .map(|v| v.parse::<T>().map_err(anyhow::Error::from))
+        .transpose()
 }

@@ -9,10 +9,11 @@ pub struct Options {
     id: String,
     width: u32,
     fps: u32,
+    monitor: u32,
 }
 impl Options {
     pub fn parse(bytes: &[u8]) -> Result<Self> {
-        let bad = || super::invalid("expected id|MONITOR|width(64..960)|fps(1..5)");
+        let bad = || super::invalid("expected id|MONITOR|width(64..960)|fps(1..5)[|monitor]");
         let text = std::str::from_utf8(bytes).map_err(|_| bad())?;
         let mut parts = text.split('|');
         let id = parts.next().ok_or_else(bad)?;
@@ -35,6 +36,10 @@ impl Options {
             .and_then(|v| v.parse().ok())
             .filter(|v| (1..=5).contains(v))
             .ok_or_else(bad)?;
+        let monitor = match parts.next() {
+            None => 0,
+            Some(v) => v.parse().ok().ok_or_else(bad)?,
+        };
         if parts.next().is_some() {
             return Err(bad());
         }
@@ -42,6 +47,7 @@ impl Options {
             id: id.into(),
             width,
             fps,
+            monitor,
         })
     }
 }
@@ -49,7 +55,8 @@ impl Options {
 pub fn spawn(opts: Options, tx: Sender<IpcFrame>) -> oneshot::Receiver<()> {
     let (stop, cancel) = oneshot::channel();
     tokio::task::spawn_blocking(move || {
-        if let Err(e) = pump(DxgiCapturer::new(), opts, &tx, stop) {
+        let cap = DxgiCapturer::with_monitor(opts.monitor);
+        if let Err(e) = pump(cap, opts, &tx, stop) {
             eprintln!("capture: {e}");
             let _ = tx.blocking_send(IpcFrame::default());
         }
@@ -104,6 +111,21 @@ fn pump(
         std::thread::sleep(interval.saturating_sub(now.elapsed()));
     }
     Ok(())
+}
+
+#[test]
+fn parses_optional_monitor() {
+    let o = Options::parse(b"preview|MONITOR|480|3").unwrap();
+    assert_eq!((o.width, o.fps, o.monitor), (480, 3, 0));
+    let o = Options::parse(b"preview|MONITOR|480|3|2").unwrap();
+    assert_eq!(o.monitor, 2);
+    for s in [
+        "preview|MONITOR|480|3|",
+        "preview|MONITOR|480|3|x",
+        "preview|MONITOR|480|3|1|2",
+    ] {
+        assert!(Options::parse(s.as_bytes()).is_err(), "{s}");
+    }
 }
 
 #[test]

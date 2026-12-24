@@ -62,6 +62,19 @@ async fn start(
     Ok((child, server, reply))
 }
 
+/// One-shot request in a short-lived worker for `sid` (e.g. `capture.monitors`).
+pub async fn call(env: Envelope, sid: u32) -> Envelope {
+    let interactive = is_interactive();
+    match timeout(Duration::from_secs(8), start(&env, sid, interactive)).await {
+        Ok(Ok((_child, _pipe, reply))) => reply,
+        Ok(Err(e)) => {
+            tracing::warn!("worker call failed: {e}");
+            teasup_protocol::response(&env.request_id, -1, "worker unavailable", vec![])
+        }
+        Err(_) => teasup_protocol::response(&env.request_id, -1, "worker timeout", vec![]),
+    }
+}
+
 pub async fn relay(conn: quinn::Connection, mut send: quinn::SendStream, env: Envelope, sid: u32) {
     let interactive = is_interactive();
     let stream = async {
