@@ -10,19 +10,19 @@ function createCard(agent) {
     <div class="muted fingerprint"></div>
     <canvas hidden></canvas>
     <button class="ping">Ping</button>
-    <button class="watch">????????</button>
-    <button class="wake">????????</button>
+    <button class="watch">Просмотр</button>
+    <button class="wake">Включить</button>
     <span class="status muted"></span>
     <div class="video muted" role="status"></div>`;
   const find = selector => card.querySelector(selector);
   find("h3").textContent = name;
   find(".addr").textContent = address + ":" + port;
   find(".identity").textContent = "id: " + id;
-  find(".mac").textContent = mac ? "MAC: " + mac : "MAC ?? ??????";
+  find(".mac").textContent = mac ? "MAC: " + mac : "MAC не задан";
   find(".fingerprint").textContent = "fp: " + (agent.fingerprint || "?");
   find(".ping").onclick = async () => {
     const status = find(".status");
-    status.textContent = "?";
+    status.textContent = "…";
     try {
       const res = await invoke("ping_agent", { id, address, port });
       status.textContent = res.message;
@@ -34,13 +34,13 @@ function createCard(agent) {
   };
   const wake = find(".wake");
   if (!mac) {
-    wake.title = "??????? MAC-????? ? ?????????????";
+    wake.title = "Укажите MAC-адрес в настройках";
   }
   wake.onclick = async () => {
     const status = find(".status");
     const [res] = await invoke("wake_agents", { ids: [id] });
     status.textContent = res.status;
-    status.className = "status " + (res.status.startsWith("?????") ? "ok" : "fail");
+    status.className = "status " + (res.status.startsWith("Пакет") ? "ok" : "fail");
   };
   const button = find(".watch");
   const status = find(".video");
@@ -54,7 +54,7 @@ function createCard(agent) {
     if (decoder?.state === "configured") decoder.close();
     canvas.hidden = true;
     canvas.width = 0;
-    button.textContent = "????????";
+    button.textContent = "Просмотр";
     status.textContent = "";
     invoke("stop_monitor", { ticket }).catch(console.error);
   };
@@ -62,8 +62,8 @@ function createCard(agent) {
     if (active) return card.stopPreview();
     const ticket = crypto.randomUUID();
     const session = active = { ticket };
-    button.textContent = "??????????";
-    status.textContent = "????????????";
+    button.textContent = "Остановить";
+    status.textContent = "Подключение…";
     function fail(error) {
       if (active !== session) return;
       card.stopPreview();
@@ -80,7 +80,7 @@ function createCard(agent) {
         }
         ctx.drawImage(image, 0, 0);
         canvas.hidden = false;
-        status.textContent = codec + " ? " + w + " ? " + h;
+        status.textContent = codec + " · " + w + " × " + h;
       } finally { image.close(); }
     }
     const frames = new Channel();
@@ -93,10 +93,10 @@ function createCard(agent) {
           draw(await createImageBitmap(new Blob([data], { type: "image/jpeg" })), "JPEG");
         } else {
           if (!session.decoder) {
-            if (!window.VideoDecoder) throw Error("WebCodecs ??????????");
+            if (!window.VideoDecoder) throw Error("WebCodecs недоступны");
             const i = data.findIndex((v, j) => j >= 3 && (v & 31) === 7 &&
               data[j-1] === 1 && data[j-2] === 0 && data[j-3] === 0);
-            if (i < 0 || i + 3 >= data.length) throw Error("??? SPS H.264");
+            if (i < 0 || i + 3 >= data.length) throw Error("Нет SPS H.264");
             const codec = "avc1." + Array.from(data.slice(i+1, i+4),
               v => v.toString(16).padStart(2, "0")).join("");
             session.decoder = new VideoDecoder({ output: f => draw(f, "H.264"), error: fail });

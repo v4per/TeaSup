@@ -1,43 +1,42 @@
 use super::*;
-use std::process::Stdio;
 use teasup_ipc::{pipe, pipe_name, recv_frame, recv_output, send_frame};
 use teasup_protocol::{
     pb::{envelope, ipc_frame::Body},
     IpcFrame,
 };
 use tokio::{
-    io::AsyncWriteExt,
-    process::Command,
     sync::Semaphore,
     time::{timeout, Duration},
 };
 use uuid::Uuid;
 
+/// One active capture session on this host (the preview connection holds it
+/// until it closes); a second concurrent capture is rejected as busy.
 static SLOT: Semaphore = Semaphore::const_new(1);
 
+/// Start a worker in `sid` and exchange the first request. `interactive` selects
+/// plain child spawn (same session) vs. WTS/winlogon spawn (Session 0 service).
 async fn start(
     env: &Envelope,
     sid: u32,
+    interactive: bool,
 ) -> anyhow::Result<(
-    tokio::process::Child,
+    session::Worker,
     tokio::net::windows::named_pipe::NamedPipeServer,
     Envelope,
 )> {
     let name = pipe_name(sid, &Uuid::new_v4().to_string());
     let token = Uuid::new_v4().to_string();
     let mut server = pipe::create_server(&name)?;
-    let mut child = Command::new(std::env::current_exe()?.with_file_name("teasup-worker.exe"))
-        .args(["--session-id", &sid.to_string(), "--pipe", &name])
-        .stdin(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()?;
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(format!("{token}\n").as_bytes())
-        .await?;
+    let mut child = session::spawn_worker(sid, &name, interactive).await?;
+    child.write_token(&token).await?;
     pipe::accept(&server).await?;
+    let pid = pipe::client_pid(&server)?;
+    anyhow::ensure!(
+        pid == child.pid(),
+        "worker pid mismatch: pipe {pid}, spawned {}",
+        child.pid()
+    );
     let Some(Body::Envelope(hello)) = recv_frame(&mut server).await?.body else {
         anyhow::bail!("missing hello")
     };
@@ -64,10 +63,11 @@ async fn start(
 }
 
 pub async fn relay(conn: quinn::Connection, mut send: quinn::SendStream, env: Envelope, sid: u32) {
+    let interactive = is_interactive();
     let stream = async {
         let permit = SLOT.try_acquire();
         let startup = if permit.is_ok() {
-            match timeout(Duration::from_secs(8), start(&env, sid)).await {
+            match timeout(Duration::from_secs(8), start(&env, sid, interactive)).await {
                 Ok(Ok(v)) => Some(v),
                 err => {
                     tracing::warn!("monitor worker startup failed: {:?}", err.err());
@@ -109,4 +109,12 @@ pub async fn relay(conn: quinn::Connection, mut send: quinn::SendStream, env: En
         _=conn.closed()=>{},
         result=stream=>if let Err(e)=result {tracing::warn!("monitor: {e}");conn.close(1u32.into(),b"monitor failed");}
     }
+}
+
+/// True when the service itself runs in an interactive session (`--monitor`).
+fn is_interactive() -> bool {
+    let mut sid = 0u32;
+    unsafe { windows::Win32::System::RemoteDesktop::ProcessIdToSessionId(std::process::id(), &mut sid) }
+        .is_ok()
+        && sid != 0
 }

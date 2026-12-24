@@ -36,6 +36,36 @@ fn shared_ring_roundtrip() {
 }
 
 #[tokio::test]
+async fn strict_pipe_acl_allows_owner_and_reports_client_pid() {
+    let name = format!(r"\\.\pipe\teasup-test-acl-{}-1", std::process::id());
+    let server = teasup_ipc::pipe::create_server(&name).unwrap();
+    let name_clone = name.clone();
+    let client_task = tokio::spawn(async move {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            match tokio::net::windows::named_pipe::ClientOptions::new().open(&name_clone) {
+                Ok(c) => {
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    drop(c);
+                    break;
+                }
+                Err(_) if std::time::Instant::now() < deadline => {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+                Err(e) => panic!("client open failed: {e}"),
+            }
+        }
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(2), server.connect())
+        .await
+        .expect("accept timeout")
+        .unwrap();
+    let pid = teasup_ipc::pipe::client_pid(&server).unwrap();
+    assert_eq!(pid, std::process::id());
+    client_task.await.unwrap();
+}
+
+#[tokio::test]
 async fn ipc_pipe_roundtrip() {
     use tokio::net::windows::named_pipe::ServerOptions;
     let name = format!(r"\\.\pipe\teasup-test-{}-{}", std::process::id(), 12345);

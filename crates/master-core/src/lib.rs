@@ -258,6 +258,7 @@ impl MasterCore {
             .ok_or_else(|| Error::Crypto("no pinned service cert".into()))?;
         let ep = client_endpoint(&self.master_tls, pinned)?;
         let conn = connect(&ep, addr).await?;
+        teasup_transport::authenticate(&conn, &self.master_id.fingerprint()).await?;
         self.conns.lock().await.insert(id.to_string(), conn.clone());
         Ok(conn)
     }
@@ -284,7 +285,9 @@ impl MasterCore {
             .as_deref()
             .ok_or_else(|| Error::Crypto("missing pin".into()))?;
         let ep = client_endpoint(&self.master_tls, pin)?;
-        let monitor = Monitor(connect(&ep, addr).await?);
+        let conn = connect(&ep, addr).await?;
+        teasup_transport::authenticate(&conn, &self.master_id.fingerprint()).await?;
+        let monitor = Monitor(conn);
         start_capture(self, &monitor.0, "preview", "MONITOR", 480, 3).await?;
         Ok(monitor)
     }
@@ -323,20 +326,20 @@ impl MasterCore {
             None => {
                 return WolResult {
                     id: id.to_string(),
-                    status: "??????: ????? ?? ??????".into(),
+                    status: "Пропущен: ПК не найден".into(),
                 }
             }
         };
         let Some(mac_str) = entry.mac.as_deref() else {
             return WolResult {
                 id: id.to_string(),
-                status: "????????: ??? MAC".into(),
+                status: "Пропущен: нет MAC".into(),
             };
         };
         let Some(mac) = address::mac_bytes(mac_str) else {
             return WolResult {
                 id: id.to_string(),
-                status: "????????: ??? MAC".into(),
+                status: "Пропущен: нет MAC".into(),
             };
         };
         let settings = self.settings.lock().await.clone();
@@ -344,11 +347,11 @@ impl MasterCore {
         match wol::send_magic_packet(mac, broadcast) {
             Ok(()) => WolResult {
                 id: id.to_string(),
-                status: "????? ?????????".into(),
+                status: "Пакет отправлен".into(),
             },
             Err(e) => WolResult {
                 id: id.to_string(),
-                status: format!("?????? ????????: {e}"),
+                status: format!("Ошибка отправки: {e}"),
             },
         }
     }
@@ -399,8 +402,16 @@ pub async fn discover_agents(core: &MasterCore, timeout_ms: u64) -> Vec<AgentEnt
         } else {
             a.address.clone()
         };
-        // Existing entry: keep manual name/address/MAC; fill fingerprint if empty.
-        let existing = core.get_agent(&id).await;
+        // Existing entry (by discovery id, or a manually configured PC with the
+        // same name/address): keep manual name/address/MAC; fill fingerprint if empty.
+        let existing = match core.get_agent(&id).await {
+            Some(e) => Some(e),
+            None => core
+                .list_agents()
+                .await
+                .into_iter()
+                .find(|e| e.name.eq_ignore_ascii_case(&a.name)),
+        };
         let entry = match existing {
             Some(mut e) => {
                 if e.fingerprint.is_empty() {

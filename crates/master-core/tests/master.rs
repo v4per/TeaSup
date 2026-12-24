@@ -23,10 +23,11 @@ async fn master_ping_roundtrip() {
     let addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
     let ep = server_endpoint(addr, &service_tls, &master_tls.cert_der).unwrap();
     let bound = ep.local_addr().unwrap();
+    let auth = teasup_service::Auth::new(&dir, &master_id).unwrap();
     let _server = tokio::spawn(async move {
         if let Some(incoming) = ep.accept().await {
             if let Ok(conn) = incoming.await {
-                serve_connection(conn).await;
+                serve_connection(conn, auth, None).await;
             }
         }
     });
@@ -158,7 +159,7 @@ async fn catalog_roundtrip_and_apply() {
 
     let entry = teasup_master_core::CatalogEntry {
         id: "pc-01".into(),
-        name: "????? 01".into(),
+        name: "ПК 01".into(),
         address: "192.168.1.21".into(),
         mac: Some("02:1a:2b:3c:4d:5e".into()),
         port: 11100,
@@ -176,7 +177,7 @@ async fn catalog_roundtrip_and_apply() {
     // Persisted file restores on a fresh core.
     let core2 = MasterCore::with_catalog(&keys, &cat_path).unwrap();
     assert_eq!(core2.list_agents().await.len(), 1);
-    assert_eq!(core2.list_agents().await[0].name, "????? 01");
+    assert_eq!(core2.list_agents().await[0].name, "ПК 01");
 
     // Invalid entry rejected, previous catalog preserved.
     let mut bad = loaded;
@@ -215,9 +216,9 @@ async fn wol_missing_mac_is_skipped() {
         .wake_group(&["no-mac".into(), "with-mac".into(), "missing".into()])
         .await;
     assert_eq!(res.len(), 3);
-    assert!(res[0].status.contains("??? MAC"));
-    assert!(res[1].status.starts_with("????? ?????????") || res[1].status.starts_with("??????"));
-    assert!(res[2].status.contains("?? ??????"));
+    assert!(res[0].status.contains("нет MAC"));
+    assert!(res[1].status.starts_with("Пакет отправлен") || res[1].status.starts_with("Ошибка"));
+    assert!(res[2].status.contains("не найден"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -235,7 +236,7 @@ fn discovery_does_not_duplicate_or_overwrite_manual_fields() {
     // Pure model check: an existing entry keeps its manual name/address/MAC.
     let existing = AgentEntry {
         id: "pc-01".into(),
-        name: "????? 01".into(),
+        name: "ПК 01".into(),
         address: "192.168.1.21".into(),
         port: 11100,
         fingerprint: String::new(),
@@ -243,6 +244,6 @@ fn discovery_does_not_duplicate_or_overwrite_manual_fields() {
         mac: Some("02:1A:2B:3C:4D:5E".into()),
     };
     // Simulated discovery result would only fill the fingerprint if empty.
-    assert_eq!(existing.name, "????? 01");
+    assert_eq!(existing.name, "ПК 01");
     assert!(existing.mac.is_some());
 }

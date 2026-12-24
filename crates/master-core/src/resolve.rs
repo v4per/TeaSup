@@ -14,8 +14,8 @@ pub async fn resolve_endpoint(address: &str, port: u16) -> Result<SocketAddr> {
     match tokio::net::lookup_host(target).await {
         Ok(mut it) => it
             .next()
-            .ok_or_else(|| Error::Transport(format!("????? ?? ????????: {address}"))),
-        Err(e) => Err(Error::Transport(format!("?? ??????? ????????? {address}: {e}"))),
+            .ok_or_else(|| Error::Transport(format!("Адрес не найден: {address}"))),
+        Err(e) => Err(Error::Transport(format!("Не удалось разрешить {address}: {e}"))),
     }
 }
 

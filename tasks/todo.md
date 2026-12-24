@@ -24,13 +24,15 @@
   - Verify: `cargo test -p ipc`.
   - Files: `crates/ipc/src/*`.
 ### Checkpoint: Foundation
-- [ ] `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test --workspace` зелёные.
+- [x] `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test --workspace` зелёные.
 
 ## Phase 2: Skeleton + discovery
 - [ ] **T6. service skeleton** — `windows-service` entry, `service.toml`, keygen/keys, QUIC listen 11100, `Router`, `system.ping/info`.
   - Acceptance: служба стартует/останавливается; `teasup-cli ping` через QUIC с mutual auth; недоверенный ключ → `AUTH_DENIED`.
   - Verify: `cargo run -p teasup-cli -- ping 127.0.0.1`; `sc start/stop TeaSupService` (стенд).
   - Files: `crates/service/src/*`, `crates/cli/src/*`.
+  - Сделано 25.12.2026: `default = ["service"]`, `--service` для SCM, каталог ключей службы `%ProgramData%\TeaSup\keys`, listen `0.0.0.0:11100`; `auth.hello` проверяет отпечаток мастера по `allowed_masters.txt` (без файла — закреплённый мастер), без hello — `AUTH_DENIED`; `cli ping` и `MasterCore` проходят hello; pipe: явный SDDL `SYSTEM+Admins+текущий пользователь`, `PIPE_REJECT_REMOTE_CLIENTS`, сверка PID клиента pipe; WTS-запуск worker в интерактивной сессии через токен winlogon (`wtsapi`/`CreateProcessAsUserW`); `system.sessions`; discovery responder (UDP 11300 + mDNS) в `service`.
+  - Не проверено: `sc create/start/stop` и запуск worker через WTS под SYSTEM на реальном стенде; TLS-слой по-прежнему принимает один закреплённый сертификат мастера (allow-list из нескольких мастеров пока только на уровне приложения).
 - [x] **T7. worker skeleton** — запуск по сессии (WTS), pipe+token stdin, `ipc.hello`, `ModuleManager`, allow-list.
   - Acceptance: служба запускает worker; echo через IPC; при logoff завершается; kill → перезапуск.
   - Verify: `cargo test -p service -- ipc_roundtrip` (или е2е harness).
@@ -45,6 +47,7 @@
   - Files: `crates/service/src/discovery.rs`, `crates/master-core/src/discovery.rs`, `crates/cli/src`.
 ### Checkpoint: Skeleton
 - [ ] Служба переживает kill/recovery; 13 агентов в списке; handshake/auth ok.
+  - 25.12.2026: проверено на одном ПК (localhost): handshake + auth.hello + медиа-путь; SCM recovery и 13 ПК — на стенде.
 
 ### Дополнение к Phase 2: Конфигуратор
 
@@ -63,14 +66,17 @@
   - Acceptance: захват каждого монитора; после смены разрешения поток восстанавливается.
   - Verify: unit/интеграционный harness (стенд); `cargo test -p capture`.
   - Files: `crates/capture/src/*`.
+  - Частично: первый монитор, `ACCESS_LOST` reset, JPEG 480×300 на одном ПК (см. `tasks/OPENCODE_MEDIA_REPORT.md`); мультимонитор и смена разрешения не проверялись.
 - [ ] **T11. video** — `Encoder` trait + FFmpeg H.264 SW (OpenH264/libx264), HW autodetect (NVENC/QSV/AMF), SW-фолбэк; профили MONITOR/CONTROL/DEMO.
   - Acceptance: кодирование 480p@5fps; HW при наличии, иначе SW; параметры профиля применяются.
   - Verify: `cargo test -p video`; стенд CPU замер.
   - Files: `crates/video/src/*`.
+  - Частично: JPEG и H.264 libx264 (внешний FFmpeg, процесс на кадр) проверены; HW-кодеки, длительный энкодер и CONTROL не проверялись.
 - [ ] **T12. media path + grid** — worker→IPC (SharedRing или кадры)→service→QUIC `media/<id>`; master demux; WebCodecs декодер → `<canvas>` сетка.
   - Acceptance: 13 миниатюр 2–5 fps; дроп старых кадров; обрывы восстанавливаются.
   - Verify: ручной стенд 13 ПК; `cargo test -p master-core`.
   - Files: `crates/modules/mod-demo`? нет — `crates/worker/src`, `crates/master-core/src/media.rs`, `ui/src/Grid*`.
+  - Частично: путь worker→pipe→service→QUIC→Tauri проверен на одном ПК (две карточки, JPEG + H.264); SharedRing, 13 ПК, восстановление обрывов не проверялись.
 ### Checkpoint: Monitor
 - [ ] Сетка 13 ПК в реальном времени; CPU ученика на мониторинге низкий.
 
@@ -146,3 +152,5 @@
 - **T8 — done.** `teasup-master-core` (AgentEntry registry, connection pool, pinned service cert, `ping`, `discover_agents`; 2 tests). `teasup-master` Tauri 2 app: commands `list_agents`, `add_agent`, `ping_agent`, `discover`, `master_fingerprint`; static UI `ui/{index.html,main.js}`; icons/icon.ico; window "TeaSup Master" verified starts (process alive, title shown). Tauri 2.13 + WebView2. Workspace: 26 tests, clippy/fmt clean.
 - **T9a/T9b — done (same-host checks).** `master-core`: modules `address` (validate IP/IPv6/hostname, no port/URL; MAC normalize/reject zero/multicast/broadcast), `catalog` (user-profile JSON + atomic replace via MoveFileExW), `resolve` (async name resolution per connection), `wol` (102-byte magic packet, UDP broadcast:9, interfaces). Tauri: commands get_catalog/apply_catalog/get_settings/set_settings/remove_agent/list_interfaces/wake_agents/open_settings, ping/monitor resolve names; separate "settings" window (ui/settings.html+js: Computers/Connection/WoL) + main window buttons "Настройки"/"Включить". Discovery fills real address, keeps manual fields, no duplicate ids. 45 workspace tests; clippy/fmt clean; master window starts.
   - Manual on LAN: rename/IP change/no-duplicate/key-mismatch, waking a powered-off PC with WoL + subsequent Ping — not yet verified on a real stand.
+  - 25.12.2026: коммит `3d2343e`; восстановлены русские строки, повреждённые в `?` при записи T9a/T9b (ui, master-core, tauri.conf); discovery не дублирует ПК с тем же именем.
+- **T6 (код готов, стенд впереди) — 25.12.2026.** `ipc`: SDDL DACL `SYSTEM+Admins+текущий пользователь`, `PIPE_REJECT_REMOTE_CLIENTS`, `pipe::client_pid`; `service`: `auth.hello` → `allowed_masters.txt`/закреплённый мастер, запросы до hello → `AUTH_DENIED`, `system.sessions`, discovery responder (UDP broadcast + mDNS, пропуск для loopback), `session.rs` — WTS `active_sessions`, запуск worker через токен winlogon (`CreateToolhelp32Snapshot` + `DuplicateTokenEx` + `CreateProcessAsUserW`, stdin-pipe с токеном), PID клиента pipe сверяется с PID запущенного worker; `default = ["service"]`, `--service` → SCM, служба использует `%ProgramData%\TeaSup\keys` и `0.0.0.0:11100`. Master и CLI проходят `auth.hello` (`teasup_transport::authenticate`). Проверено: unit/integration (AUTH_DENIED, allow-list файл, pipe ACL/PID, discovery-ответ локально), интерактивный `desktop_monitor_roundtrip` (480×300, 17607 байт). Не проверено: SCM install/start/stop, WTS-запуск под SYSTEM, mDNS в LAN.

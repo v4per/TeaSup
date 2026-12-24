@@ -78,7 +78,15 @@ pub mod windows_service_impl {
     windows_service::define_windows_service!(ffi_service_main, service_main);
 
     fn service_main(_args: Vec<OsString>) {
-        let cfg = ServiceConfig::default();
+        let keys_dir = std::env::var_os("ProgramData")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\ProgramData"))
+            .join("TeaSup")
+            .join("keys");
+        let cfg = ServiceConfig {
+            listen: "0.0.0.0:11100".parse().unwrap(),
+            keys_dir,
+        };
         if let Err(e) = run_service(cfg) {
             eprintln!("service error: {e}");
         }

@@ -73,16 +73,92 @@ pub async fn recv_output<R: AsyncRead + Unpin>(r: &mut R) -> Result<IpcFrame> {
 #[cfg(windows)]
 pub mod pipe {
     use super::*;
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::AsRawHandle;
     use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions};
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, HLOCAL};
+    use windows::Win32::Security::Authorization::{
+        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+    use windows::Win32::Security::{
+        GetTokenInformation, TokenUser, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
+    };
+    use windows::Win32::System::Pipes::GetNamedPipeClientProcessId;
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
-    /// Create the first server-side pipe instance for `name`.
+    fn wide(s: &str) -> Vec<u16> {
+        std::ffi::OsStr::new(s)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+
+    /// SID string of the user this process runs as (SYSTEM => `S-1-5-18`).
+    fn current_user_sid() -> Option<String> {
+        unsafe {
+            let mut token = HANDLE::default();
+            OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).ok()?;
+            let mut len = 0u32;
+            let _ = GetTokenInformation(token, TokenUser, None, 0, &mut len);
+            let mut buf = vec![0u8; len as usize];
+            let ok = len > 0
+                && GetTokenInformation(token, TokenUser, Some(buf.as_mut_ptr().cast()), len, &mut len)
+                    .is_ok();
+            let _ = CloseHandle(token);
+            if !ok {
+                return None;
+            }
+            let user = &*(buf.as_ptr() as *const TOKEN_USER);
+            let mut p = windows::core::PWSTR::null();
+            ConvertSidToStringSidW(user.User.Sid, &mut p).ok()?;
+            let s = p.to_string().ok();
+            let _ = LocalFree(Some(HLOCAL(p.0.cast())));
+            s
+        }
+    }
+
+    /// Create the first server-side pipe instance for `name` with an explicit DACL:
+    /// SYSTEM + Administrators + the user this process runs as (needed for `--monitor`).
+    /// Remote pipe clients are rejected.
     pub fn create_server(name: &str) -> Result<NamedPipeServer> {
-        // shortcut: default pipe DACL (creator + SYSTEM/Admins). Restrict explicitly to
-        // SYSTEM+Administrators via a security descriptor before multi-user use.
-        ServerOptions::new()
-            .first_pipe_instance(true)
-            .create(name)
-            .map_err(|e| Error::Ipc(format!("pipe create: {e}")))
+        let mut sddl = String::from("D:P(A;;GA;;;SY)(A;;GA;;;BA)");
+        if let Some(sid) = current_user_sid() {
+            sddl.push_str(&format!("(A;;GA;;;{sid})"));
+        }
+        let w = wide(&sddl);
+        unsafe {
+            let mut sd = PSECURITY_DESCRIPTOR::default();
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                PCWSTR(w.as_ptr()),
+                SDDL_REVISION_1,
+                &mut sd,
+                None,
+            )
+            .map_err(|e| Error::Ipc(format!("pipe sddl: {e}")))?;
+            let sa = SECURITY_ATTRIBUTES {
+                nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: sd.0,
+                bInheritHandle: false.into(),
+            };
+            let res = ServerOptions::new()
+                .first_pipe_instance(true)
+                .reject_remote_clients(true)
+                .create_with_security_attributes_raw(name, &sa as *const _ as *mut c_void);
+            let _ = LocalFree(Some(HLOCAL(sd.0)));
+            res.map_err(|e| Error::Ipc(format!("pipe create: {e}")))
+        }
+    }
+
+    /// PID of the process connected to the client end of this pipe instance.
+    pub fn client_pid(server: &NamedPipeServer) -> Result<u32> {
+        let mut pid = 0u32;
+        unsafe {
+            GetNamedPipeClientProcessId(HANDLE(server.as_raw_handle()), &mut pid)
+                .map_err(|e| Error::Ipc(format!("pipe client pid: {e}")))?;
+        }
+        Ok(pid)
     }
 
     /// Wait for a client to connect to this server instance.

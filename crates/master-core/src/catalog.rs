@@ -101,7 +101,7 @@ pub fn default_catalog_path() -> PathBuf {
 /// Validate a user-supplied entry; returns the normalized entry.
 pub fn validate_entry(entry: &CatalogEntry) -> std::result::Result<CatalogEntry, String> {
     if entry.name.trim().is_empty() {
-        return Err("??????? ???????? ??????????".into());
+        return Err("Укажите название компьютера".into());
     }
     let address = validate_address(&entry.address)?;
     let mac = match entry.mac.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
@@ -110,7 +110,7 @@ pub fn validate_entry(entry: &CatalogEntry) -> std::result::Result<CatalogEntry,
     };
     let port = if entry.port == 0 { DEFAULT_PORT } else { entry.port };
     if entry.id.trim().is_empty() {
-        return Err("?? ?????? ?????????????".into());
+        return Err("Не задан идентификатор".into());
     }
     Ok(CatalogEntry {
         id: entry.id.clone(),
@@ -188,7 +188,7 @@ mod tests {
 
     #[test]
     fn validates_and_normalizes() {
-        let e = validate_entry(&entry("????? 01", "192.168.1.21", Some("02:1a:2b:3c:4d:5e"))).unwrap();
+        let e = validate_entry(&entry("ПК 01", "192.168.1.21", Some("02:1a:2b:3c:4d:5e"))).unwrap();
         assert_eq!(e.address, "192.168.1.21");
         assert_eq!(e.mac.as_deref(), Some("02:1A:2B:3C:4D:5E"));
         assert!(validate_entry(&entry("", "192.168.1.21", None)).is_err());
@@ -205,7 +205,7 @@ mod tests {
         let path = dir.join("agent-catalog.json");
         let mut c = Catalog::default();
         c.entries
-            .push(validate_entry(&entry("????? 01", "PC-01", None)).unwrap());
+            .push(validate_entry(&entry("ПК 01", "PC-01", None)).unwrap());
         save(&path, &c).unwrap();
         let loaded = load(&path).unwrap();
         assert_eq!(loaded, c);

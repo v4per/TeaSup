@@ -254,6 +254,34 @@ pub fn tls_identity(id: &Identity) -> Result<TlsIdentity> {
     TlsIdentity::from_identity(id)
 }
 
+/// Application-level handshake: `system.hello` with the master's Ed25519
+/// fingerprint. The service checks its allow-list and answers `auth.ok` or `AUTH_DENIED`.
+pub async fn authenticate(conn: &quinn::Connection, master_fingerprint: &str) -> Result<()> {
+    use prost::Message;
+    let (mut send, mut recv) = conn.open_bi().await.map_err(|e| err(format!("open_bi: {e}")))?;
+    let env = teasup_protocol::request(
+        teasup_protocol::module::SYSTEM,
+        teasup_protocol::action::HELLO,
+        master_fingerprint.as_bytes().to_vec(),
+    );
+    let mut bytes = Vec::new();
+    env.encode(&mut bytes)
+        .map_err(|e| teasup_common::Error::Protocol(e.to_string()))?;
+    framing::write_frame(&mut send, &bytes, teasup_common::limits::CONTROL_MAX).await?;
+    send.finish().map_err(|e| err(format!("finish: {e}")))?;
+    let reply = framing::read_frame(&mut recv, teasup_common::limits::CONTROL_MAX).await?;
+    let resp = teasup_protocol::Envelope::decode(reply.as_slice())
+        .map_err(|e| teasup_common::Error::Protocol(e.to_string()))?;
+    match resp.body {
+        Some(teasup_protocol::pb::envelope::Body::Response(r)) if r.code == 0 => Ok(()),
+        Some(teasup_protocol::pb::envelope::Body::Response(r)) => Err(teasup_common::Error::Crypto(format!(
+            "auth denied: {}",
+            r.message
+        ))),
+        _ => Err(teasup_common::Error::Protocol("unexpected auth response".into())),
+    }
+}
+
 /// Open a unidirectional media stream and send an encoded frame packet.
 pub async fn send_media_once(conn: &quinn::Connection, payload: &[u8], max: usize) -> Result<()> {
     let mut send = conn.open_uni().await.map_err(|e| err(format!("open_uni: {e}")))?;

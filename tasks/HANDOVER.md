@@ -1,6 +1,6 @@
 ﻿# TeaSup — передача работы другому агенту (handover)
 
-> Дата: 25.12.2026. Состояние рабочей копии: локальные коммиты `ed602d2` (документация) и `5c51d47` (медиа-путь), поверх них — незакоммиченные изменения T9a/T9b.
+> Дата: 25.12.2026. Состояние рабочей копии: локальные коммиты `ed602d2` (документация), `5c51d47` (медиа-путь) и `3d2343e` (T9a/T9b); поверх — изменения T6 (см. §2.2, §3.A.1–2).
 > Читать в первую очередь: `AGENTS.md`, `spec/SPEC-teasup-v1.md`, `TeaSup_Architecture.md`, `tasks/todo.md`, `tasks/plan.md`, `tasks/OPENCODE_MEDIA_REPORT.md`.
 
 ---
@@ -57,19 +57,20 @@ E:\TeaSup\
 - **ipc**: named pipe с фреймингом `IpcFrame`, `pipe_name(sid, nonce)`, `connect_client`, `SharedRing` (Windows file mapping) — пока не используется в медиа-пути (медиа идёт кадрами через pipe).
 
 ### 2.2. Service / Worker / Master (Phase 2, T6–T9, T9a, T9b) — готово (с оговорками)
-- **service**: `teasup-service` слушает QUIC (по умолчанию 11100), dispatch `system.ping/info/hello` (ответы pong/info/auth.ok), `serve_connection` (би-стримы с Envelope), **режим `--monitor`** — интерактивный запуск: на каждый capture-запрос поднимает `teasup-worker.exe` в текущей сессии, создаёт named pipe со случайным именем и токеном, проверяет hello и request_id, пересылает MediaFrame в QUIC uni-stream. `--features service` даёт Windows Service entry (`windows-service`: StartPending→Running→Stop, SCM).
+- **service**: `teasup-service` слушает QUIC (по умолчанию 11100), dispatch `system.ping/info/hello/sessions` (ответы pong/info/auth.ok/sessions), `serve_connection` (би-стримы с Envelope), **режим `--monitor`** — интерактивный запуск: на каждый capture-запрос поднимает `teasup-worker.exe` в текущей сессии, создаёт named pipe со случайным именем и токеном, проверяет hello, PID клиента pipe и request_id, пересылает MediaFrame в QUIC uni-stream. `default = ["service"]`: `--service` → SCM (`windows-service`: StartPending→Running→Stop), служба использует `%ProgramData%\TeaSup\keys` и `0.0.0.0:11100`. **`auth.hello`** (payload — hex-отпечаток мастера): сверяется с `allowed_masters.txt` в каталоге ключей (строки-отпечатки, `#`; пустой файл — ошибка), без файла — закреплённый мастер из `master.seed`; запросы до `auth.hello` получают `AUTH_DENIED`. `session.rs`: `active_sessions()` (WTS, только WTSActive, без сессии 0), запуск worker в сессии через токен winlogon (`CreateToolhelp32Snapshot` → `OpenProcessToken` → `DuplicateTokenEx` → `CreateProcessAsUserW`, stdin-pipe с токеном, `CREATE_NO_WINDOW`); в `--monitor` — обычный дочерний процесс в текущей сессии. `discovery.rs`: responder (UDP 11300 + mDNS `_teasup._udp.local`, id = `COMPUTERNAME-<fp8>`, port, fingerprint; address пустой — получатель берёт реальный IP источника) запускается в `listen()` и пропускается при loopback-listen.
 - **worker**: IPC-клиент, `ipc.hello` с session_id+токеном (токен из stdin), `ModuleManager` с allow-list (только сессионные модули: capture, input, clipboard, chat, demo, classroom, desktop, files, windows; host-модули отклоняются с code=-1), обработка `capture.start`/`capture.stop` (DXGI или синтетика, JPEG по умолчанию, FFmpeg H.264 если задан `TEASUP_FFMPEG`), отдельная блокирующая задача захвата/кодирования, очередь IPC ёмкостью 1 кадр.
-- **discovery**: mDNS (`_teasup._udp.local`, TXT id/fp/ver) + UDP broadcast 11300 (`TEASUP?`), объявление содержит поле `address` (заполняется из UDP-источника или mDNS IPv4). **В service discovery-responder пока НЕ встроен** (только библиотека + master browse).
-- **master-core**: `MasterCore` (идентичность мастера, pin сертификата сервиса, пул QUIC-соединений, список агентов), `monitor`/`Monitor` (отдельное соединение, кадры `preview` 480×3, проверка), `ping`, `discover_agents` (реальный адрес, без дублей id, не затирает ручные поля), модули `address` (валидация IPv4/IPv6/имени, без порта/URL; MAC нормализация `02:1A:2B:3C:4D:5E`, отклоняет нулевой/мультикаст/широковещательный), `catalog` (JSON в `%APPDATA%\TeaSup\agent-catalog.json`, атомарная запись через `MoveFileExW`), `resolve` (асинхронное разрешение имени на каждое новое соединение), `wol` (102-байтный magic packet, UDP broadcast:9, список интерфейсов через `if-addrs`).
+- **discovery**: mDNS (`_teasup._udp.local`, TXT id/fp/ver) + UDP broadcast 11300 (`TEASUP?`), объявление содержит поле `address` (заполняется из UDP-источника или mDNS IPv4). **В service responder встроен**; проверен локально (ответ на `TEASUP?` в 127.0.0.1:11300 содержит id/name/port/fingerprint/version).
+- **master-core**: `MasterCore` (идентичность мастера, pin сертификата сервиса, пул QUIC-соединений, список агентов), `monitor`/`Monitor` (отдельное соединение, кадры `preview` 480×3, проверка), `ping`, `discover_agents` (реальный адрес, без дублей id, не затирает ручные поля), модули `address` (валидация IPv4/IPv6/имени, без порта/URL; MAC нормализация `02:1A:2B:3C:4D:5E`, отклоняет нулевой/мультикаст/широковещательный), `catalog` (JSON в `%APPDATA%\TeaSup\agent-catalog.json`, атомарная запись через `MoveFileExW`), `resolve` (асинхронное разрешение имени на каждое новое соединение), `wol` (102-байтный magic packet, UDP broadcast:9, список интерфейсов через `if-addrs`). После установления соединения (в `connection()` и `monitor()`) отправляет `auth.hello` (`teasup_transport::authenticate`). `discover_agents` сопоставляет найденный ПК также по имени (не только по id), чтобы не дублировать настроенные вручную ПК.
 - **master (Tauri 2.13, WebView2)**: окно `main` и окно `settings` (отдельное, скрыто до вызова). Команды: `list_agents`, `add_agent`, `remove_agent`, `get_catalog`, `apply_catalog`, `get_settings`, `set_settings`, `list_interfaces`, `wake_agents`, `ping_agent`, `monitor`, `stop_monitor`, `discover`, `master_fingerprint`, `open_settings`. `monitor` — до 13 tickets, отмена через oneshot, Channel бинарных пакетов (8 байт pts_us LE + данные).
 - **ui**: главное окно — карточки ПК с кнопками Ping / Просмотр / Включить (WoL); отдельное окно настроек — вкладки «Компьютеры» (добавить/изменить/удалить, адрес/MAC), «Подключение» (discovery, тайм-аут), «Wake-on-LAN» (интерфейс). Декодирование: JPEG через `createImageBitmap`, H.264 через WebCodecs `VideoDecoder` (Annex B, SPS→avc1, canvas). Текст вставляется через `textContent` (защита от XSS).
 - **Медиа-путь (T10–T12) проверен на одном ПК:** реальный рабочий стол DXGI (1440×900) → worker → IPC → service → QUIC → MasterCore → две карточки WebView2 (одна JPEG, одна H.264), 480×300. Детали и точные команды — в `tasks/OPENCODE_MEDIA_REPORT.md`.
 
 ### 2.3. Тесты и текущий статус
-- `cargo test --workspace` — **45 тестов** проходят (несколько интерактивных помечены `#[ignore]`).
-- `cargo fmt --all -- --check` и `cargo clippy --workspace --all-targets` — чисто.
+- `cargo test --workspace` — 51 тест проходит (4 интерактивных/требующих SYSTEM помечены `#[ignore]`); среди новых: `AUTH_DENIED` до hello, недоверенный ключ, `allowed_masters.txt`, pipe ACL/PID, discovery-анонс.
+- `cargo fmt --all -- --check` и `cargo clippy --workspace --all-targets -- -D warnings` — чисто.
 - `node --check ui/main.js ui/settings.js` — ок.
 - `teasup-master.exe` стартует, окно «TeaSup Master» открывается.
+- `desktop_monitor_roundtrip` (интерактивно, один ПК) — проходит: 480×300 JPEG через новый pipe ACL, PID-check и `auth.hello`.
 
 ### 2.4. Запуск для ручной проверки (Windows, интерактивный PowerShell)
 ```powershell
@@ -90,11 +91,8 @@ $env:TEASUP_MASTER_KEYS = (Resolve-Path target/preview-test).Path
 > Полные формулировки, acceptance и verify — в `tasks/todo.md`. Ниже — суть и подсказки.
 
 ### A. Довести Phase 2/3 до конца (сначала это)
-1. **T6 (служба как Windows Service по-настоящему).** Сейчас SCM-entry есть (`--features service`), но:
-   - в Session 0 worker не запускается (в `--monitor` он стартует в текущей сессии);
-   - нужен **WTS-диспетчер**: перечисление сессий (`WTSEnumerateSessions`), запуск `teasup-worker` на каждую интерактивную сессию (токен winlogon через `WTSQueryUserToken`/`DuplicateTokenEx`/`CreateProcessAsUser`), ACL и проверка PID;
-   - сделать `service` feature включённым по умолчанию или отдельной сборкой; `--service` для SCM.
-2. **Встроить discovery в service** (сейчас responder не запущен): при старте поднимать `start_broadcast_responder` и `mdns::register` с реальными `id/name/port/fingerprint`, взяв порт и fingerprint из конфига/ключа. В master `discover` уже browses.
+1. **T6 (служба как Windows Service по-настоящему).** Сделано в коде (25.12.2026): WTS-диспетчер (`session.rs`: `active_sessions`, запуск worker в сессии через токен winlogon по `CreateProcessAsUserW`, stdin-pipe с токеном), явный SDDL DACL pipe + `PIPE_REJECT_REMOTE_CLIENTS` + сверка PID клиента pipe, `auth.hello` с allow-list, `default = ["service"]`, `--service` → SCM с `%ProgramData%\TeaSup\keys` и `0.0.0.0:11100`. **Осталось проверить на стенде:** `sc create/start/stop TeaSupService`, реальный захват экрана worker'ом, запущенным из Session 0 в пользовательскую сессию под SYSTEM (для этого нужны права администратора; unit-тест `winlogon_pid_is_session_scoped` помечен `#[ignore]` — требует SYSTEM). TLS-слой принимает один закреплённый сертификат мастера; несколько мастеров из `allowed_masters.txt` пройдут `auth.hello`, но не TLS — при необходимости расширить `server_endpoint` до списка.
+2. **Встроить discovery в service** — сделано (25.12.2026): `discovery.rs` (`start` → UDP responder + mDNS, id `COMPUTERNAME-<fp8>`, порт и fingerprint из ключа/сокета; `address` пустой — получатель берёт IP источника). Пропускается при listen на loopback. Не проверено: mDNS-обнаружение в реальном LAN.
 3. **T10–T12 (мониторинг):**
    - 13 ПК одновременно (сейчас 1–2 на одном ПК);
    - выбор/мультимонитор (сейчас только первый выход первого адаптера);
@@ -139,9 +137,9 @@ $env:TEASUP_MASTER_KEYS = (Resolve-Path target/preview-test).Path
 - В workspace глобальные переменные: `TEASUP_MASTER_KEYS` (каталог ключей мастера), `TEASUP_FFMPEG`, `TEASUP_TEST_AVC`.
 
 ### Безопасность/долги (важно для продолжения)
-- **Named pipe DACL** — сейчас дефолтная (создатель + SYSTEM/Admins). В `ipc` есть комментарий `shortcut:`. Нужно явное SDDL `SYSTEM + Administrators` + `PIPE_REJECT_REMOTE_CLIENTS` (tokio умеет через `create_with_security_attributes_raw`, но нужен SDDL/SA).
-- **Аутентификация приложения (auth.hello/allow-list мастеров)** — сейчас доверие держится на mutual TLS pinning (сертификат сервиса закреплён в каталоге ключей мастера). `dispatch` для `system.hello` просто отвечает `auth.ok` без проверки allow-list. Нужно: список доверенных pubkey мастеров на агенте (или TOFU) и проверка в `auth.hello`; на мастере — pinning сертификата агента (сейчас пин сертификата сервиса общий из каталога ключей — `service.seed`/`service.crt`), для многопользовательского стенда нужна настройка доверия к каждому агенту.
-- **Discovery**: `discover_agents` в master-core заполняет `AgentEntry` с `id/name/address/port/fingerprint`, но в service responder не запущен; при внедрении — не дублировать id и не затирать ручные поля (логика уже есть в `discover_agents`).
+- **Named pipe DACL** — сделано (25.12.2026): `ipc::pipe::create_server` задаёт SDDL `D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;<SID процесса>)`, `reject_remote_clients(true)`; `pipe::client_pid` сверяется с PID запущенного worker в `service::monitor`.
+- **Аутентификация приложения (`auth.hello`/allow-list мастеров)** — сделано на уровне приложения (25.12.2026): `teasup_transport::authenticate` шлёт hex-отпечаток мастера, service сверяет с `allowed_masters.txt` или закреплённым мастером, до hello — `AUTH_DENIED`; master-core и cli проходят hello. Ограничение: TLS-verifier по-прежнему принимает ровно один закреплённый сертификат мастера (multi-master TLS — отдельная задача).
+- **Discovery** — сделано (25.12.2026): responder в `service::listen`; `discover_agents` в master-core не дублирует ПК, сопоставляя также имя.
 - **Worker запуск в Session 0**: `--monitor` в интерактивной сессии; для SCM нужно WTS-имя сессии и токен winlogon (см. T6).
 - **Reconciliation `state.json`** — пока не реализован (нигде блокировки не сохраняются между рестартами, т.к. модулей блокировки ещё нет).
 - **`ui` security**: данные агента вставляются через `textContent` (уже сделано). CSP в tauri.conf = null (для dev).
@@ -175,9 +173,8 @@ node --check ui/main.js; node --check ui/settings.js
 
 ## 6. Замечания к документации (что подправить)
 
-- `README.md` в таблице возможностей до сих пор пишет «Конфигуратор — Запланировано» — после T9a/T9b это неверно (каталог/окно настроек уже есть). Обновить строки про конфигуратор и «Мониторинг — частично».
-- В `tasks/todo.md` чекбоксы T6/T10–T12 не отмечены, хотя частично/фактически сделаны (T10–T12 — по отчёту `OPENCODE_MEDIA_REPORT`; T6 — частично: SCM-entry есть, WTS-диспетчера нет). Checkpoint-и Phase 1/2 не отмечены (формально `cargo test/fmt/clippy` зелёные).
-- В рабочей копии есть незакоммиченные изменения T9a/T9b (Cargo.lock, master-core, master, ui, discovery, docs). Рекомендуется закоммитить отдельным коммитом (сообщение в стиле `feat: configurator catalog, address resolution and Wake-on-LAN`).
+- 25.12.2026: README обновлён (конфигуратор, служба, auth/allow-list, сценарий запуска), `tasks/todo.md` — отметки Checkpoint Foundation, частичное состояние T6/T10–T12 и запись в Progress Log.
+- `tasks/todo.md`: T6 формально не отмечен (нужна проверка SCM/WTS на стенде). Checkpoint Phase 2 и Monitor ждут 13 ПК / SCM.
 
 ---
 

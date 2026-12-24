@@ -54,6 +54,7 @@ async fn main() -> anyhow::Result<()> {
 
             let ep = client_endpoint(&master_tls, &service_tls.cert_der)?;
             let conn = connect(&ep, addr).await?;
+            teasup_transport::authenticate(&conn, &master_id.fingerprint()).await?;
             let (mut send, mut recv) = conn.open_bi().await?;
             let env = teasup_protocol::request(module::SYSTEM, action::PING, b"ping".to_vec());
             let mut bytes = Vec::new();

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>TeaSup ?????????</title>
+  <title>TeaSup — настройки</title>
   <style>
     body { font-family: system-ui, sans-serif; margin: 0; padding: 16px; background:#111; color:#eee; }
     h1 { font-size:18px; margin:0 0 12px; }
@@ -14,7 +14,8 @@
     section.active { display:block; }
     table { width:100%; border-collapse:collapse; }
     th, td { text-align:left; padding:6px; border-bottom:1px solid #333; font-size:13px; }
-    input, select { padding:6px 8px; border-radius:5px; border:1px solid #444; background:#1c1c1c; color:#eee; }
+    input, select, button { padding:6px 8px; border-radius:5px; border:1px solid #444; background:#1c1c1c; color:#eee; }
+    .muted { color:#aaa; font-size:12px; }
     .err { color:#f44336; font-size:12px; }
     .ok { color:#4caf50; font-size:12px; }
     .row { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px; align-items:center; }
@@ -23,40 +24,40 @@
   </style>
 </head>
 <body>
-  <h1>TeaSup ? ?????????</h1>
+  <h1>TeaSup · Настройки</h1>
   <nav>
-    <button data-tab="computers" class="active">??????????</button>
-    <button data-tab="connection">???????????</button>
+    <button data-tab="computers" class="active">Компьютеры</button>
+    <button data-tab="connection">Подключение</button>
     <button data-tab="wol">Wake-on-LAN</button>
   </nav>
 
   <section id="computers" class="active">
     <div class="row">
-      <button id="add-row" class="primary">+ ???????? ??</button>
+      <button id="add-row" class="primary">+ Добавить ПК</button>
     </div>
     <table>
-      <thead><tr><th>????????</th><th>IP-????? ??? ???</th><th>MAC (?????????????)</th><th></th></tr></thead>
+      <thead><tr><th>Название</th><th>IP-адрес или имя</th><th>MAC (необязательно)</th><th></th></tr></thead>
       <tbody id="rows"></tbody>
     </table>
     <div id="computers-msg" class="muted"></div>
   </section>
 
   <section id="connection">
-    <div class="row"><label><input type="checkbox" id="discovery" /> ??????????????? ? ????????? ????</label></div>
-    <div class="row"><label>????-??? ???????????, ??: <input type="number" id="timeout" min="100" step="100" /></label></div>
+    <div class="row"><label><input type="checkbox" id="discovery" /> Искать компьютеры в локальной сети</label></div>
+    <div class="row"><label>Тайм-аут подключения, мс: <input type="number" id="timeout" min="100" step="100" /></label></div>
     <div id="connection-msg" class="muted"></div>
   </section>
 
   <section id="wol">
-    <div class="row"><label>??????? ????????? ??? ????????????????? ????????:
-      <select id="iface"><option value="">?????????????</option></select></label>
-      <button id="reload-ifaces">????????</button></div>
-    <div class="muted">Wake-on-LAN ?????????? magic packet ?? ???????????? MAC ? ????????? ????; ???????? ??????????? ??????? ?? ???????? ??.</div>
+    <div class="row"><label>Интерфейс для отправки широковещательных пакетов:
+      <select id="iface"><option value="">Автоматически</option></select></label>
+      <button id="reload-ifaces">Обновить</button></div>
+    <div class="muted">Wake-on-LAN отправляет magic packet на указанный MAC через выбранный интерфейс; компьютер должен поддерживать пробуждение по сети в BIOS и сетевом адаптере.</div>
   </section>
 
   <div class="row" style="margin-top:20px;">
-    <button id="save" class="primary">?????????</button>
-    <button id="cancel">??????</button>
+    <button id="save" class="primary">Сохранить</button>
+    <button id="cancel">Отмена</button>
     <span id="save-msg"></span>
   </div>
   <script type="module" src="./settings.js"></script>

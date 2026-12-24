@@ -18,6 +18,8 @@ async fn main() -> anyhow::Result<()> {
             teasup_service::svc::windows_service_impl::dispatch()?;
             return Ok(());
         }
+        #[cfg(not(all(windows, feature = "service")))]
+        anyhow::bail!("--service requires the 'service' feature");
     }
     while i < args.len() {
         match args[i].as_str() {

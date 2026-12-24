@@ -2,12 +2,18 @@
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use prost::Message;
 use teasup_common::{limits::CONTROL_MAX, Error, Result};
 use teasup_crypto::{store, Identity, TlsIdentity};
 use teasup_protocol::{action, module, Envelope};
 use teasup_transport::{framing, server_endpoint};
+
+pub mod auth;
+pub mod discovery;
+pub mod session;
 
 pub struct ServiceConfig {
     pub listen: SocketAddr,
@@ -20,6 +26,27 @@ impl Default for ServiceConfig {
             listen: "127.0.0.1:11100".parse().unwrap(),
             keys_dir: PathBuf::from("dev-keys"),
         }
+    }
+}
+
+/// Application-level master authentication: `auth.hello` checks the master's
+/// Ed25519 fingerprint against `allowed_masters.txt` (or the pinned master).
+#[derive(Clone)]
+pub struct Auth {
+    allowed: Arc<Vec<String>>,
+    pinned: String,
+}
+
+impl Auth {
+    pub fn new(keys_dir: &std::path::Path, pinned_master: &Identity) -> Result<Self> {
+        Ok(Self {
+            allowed: Arc::new(auth::load_allowed(keys_dir)?),
+            pinned: pinned_master.fingerprint(),
+        })
+    }
+
+    pub fn allows(&self, fingerprint: &str) -> bool {
+        auth::is_allowed(&self.allowed, &self.pinned, fingerprint)
     }
 }
 
@@ -36,7 +63,10 @@ pub fn dispatch(env: &Envelope, payload: &[u8]) -> Envelope {
     let (code, msg, body): (i32, String, Vec<u8>) = match (env.module.as_str(), env.action.as_str()) {
         (module::SYSTEM, action::PING) => (0, "pong".into(), b"pong".to_vec()),
         (module::SYSTEM, action::INFO) => (0, "info".into(), b"teasup-service".to_vec()),
-        (module::SYSTEM, "hello") => (0, "auth.ok".into(), b"ok".to_vec()),
+        (module::SYSTEM, "sessions") => {
+            let ids: Vec<String> = session::active_sessions().iter().map(u32::to_string).collect();
+            (0, "sessions".into(), ids.join(",").into_bytes())
+        }
         _ => (
             -1,
             format!(
@@ -54,6 +84,13 @@ pub fn dispatch(env: &Envelope, payload: &[u8]) -> Envelope {
     resp
 }
 
+fn denied(env: &Envelope, msg: &str) -> Envelope {
+    let mut resp = teasup_protocol::response(&env.request_id, -1, msg, Vec::new());
+    resp.module = env.module.clone();
+    resp.action = env.action.clone();
+    resp
+}
+
 fn encode(env: &Envelope) -> Result<Vec<u8>> {
     let mut buf = Vec::new();
     env.encode(&mut buf).map_err(|e| Error::Protocol(e.to_string()))?;
@@ -64,44 +101,70 @@ fn decode(bytes: &[u8]) -> Result<Envelope> {
     Envelope::decode(bytes).map_err(|e| Error::Protocol(e.to_string()))
 }
 
-/// Serve one QUIC connection: read request envelopes and write responses.
-pub async fn serve_connection(conn: quinn::Connection) {
-    serve(conn, None).await
-}
-
-async fn serve(conn: quinn::Connection, session: Option<u32>) {
+/// Serve one QUIC connection: `auth.hello` first, then request envelopes.
+///
+/// `session = Some(sid)` enables capture relay for an interactive (`--monitor`) service.
+pub async fn serve_connection(conn: quinn::Connection, auth: Auth, session: Option<u32>) {
+    let authed = Arc::new(AtomicBool::new(false));
     while let Ok((mut send, mut recv)) = conn.accept_bi().await {
-        {
-            let conn2 = conn.clone();
-            tokio::spawn(async move {
-                let req_bytes = match framing::read_frame(&mut recv, CONTROL_MAX).await {
-                    Ok(b) => b,
-                    Err(_) => return,
+        let conn2 = conn.clone();
+        let auth = auth.clone();
+        let authed = authed.clone();
+        tokio::spawn(async move {
+            let req_bytes = match framing::read_frame(&mut recv, CONTROL_MAX).await {
+                Ok(b) => b,
+                Err(_) => return,
+            };
+            let env = match decode(&req_bytes) {
+                Ok(e) => e,
+                Err(_) => return,
+            };
+            let payload = match &env.body {
+                Some(teasup_protocol::pb::envelope::Body::Request(r)) => r.payload.clone(),
+                _ => Vec::new(),
+            };
+            let is_hello = env.module == module::SYSTEM && env.action == action::HELLO;
+            if is_hello {
+                let fp = String::from_utf8_lossy(&payload);
+                let resp = if auth.allows(fp.trim()) {
+                    authed.store(true, Ordering::SeqCst);
+                    let mut r = teasup_protocol::response(&env.request_id, 0, "auth.ok", b"ok".to_vec());
+                    r.module = env.module.clone();
+                    r.action = env.action.clone();
+                    r
+                } else {
+                    tracing::warn!(peer = %conn2.remote_address(), "auth.hello: unknown master");
+                    denied(&env, "AUTH_DENIED")
                 };
-                let env = match decode(&req_bytes) {
-                    Ok(e) => e,
-                    Err(_) => return,
-                };
-                let payload = match &env.body {
-                    Some(teasup_protocol::pb::envelope::Body::Request(r)) => r.payload.clone(),
-                    _ => Vec::new(),
-                };
-                if let Some(sid) = session {
-                    if env.module == module::CAPTURE
-                        && env.action == action::START
-                        && matches!(env.body, Some(teasup_protocol::pb::envelope::Body::Request(_)))
-                    {
-                        monitor::relay(conn2, send, env, sid).await;
-                        return;
-                    }
-                }
-                let resp = dispatch(&env, &payload);
                 if let Ok(out) = encode(&resp) {
                     let _ = framing::write_frame(&mut send, &out, CONTROL_MAX).await;
                     let _ = send.finish();
                 }
-            });
-        }
+                return;
+            }
+            if !authed.load(Ordering::SeqCst) {
+                let resp = denied(&env, "AUTH_DENIED");
+                if let Ok(out) = encode(&resp) {
+                    let _ = framing::write_frame(&mut send, &out, CONTROL_MAX).await;
+                    let _ = send.finish();
+                }
+                return;
+            }
+            if let Some(sid) = session {
+                if env.module == module::CAPTURE
+                    && env.action == action::START
+                    && matches!(env.body, Some(teasup_protocol::pb::envelope::Body::Request(_)))
+                {
+                    monitor::relay(conn2, send, env, sid).await;
+                    return;
+                }
+            }
+            let resp = dispatch(&env, &payload);
+            if let Ok(out) = encode(&resp) {
+                let _ = framing::write_frame(&mut send, &out, CONTROL_MAX).await;
+                let _ = send.finish();
+            }
+        });
     }
 }
 
@@ -124,16 +187,31 @@ pub async fn run_interactive(cfg: ServiceConfig) -> Result<()> {
 
 async fn listen(cfg: ServiceConfig, session: Option<u32>) -> Result<()> {
     let (service_id, master_id) = load_identities(&cfg.keys_dir)?;
+    let auth = Auth::new(&cfg.keys_dir, &master_id)?;
     let service_tls = TlsIdentity::from_identity(&service_id)?;
     let master_tls = TlsIdentity::from_identity(&master_id)?;
 
     let ep = server_endpoint(cfg.listen, &service_tls, &master_tls.cert_der)?;
-    tracing::info!(addr = %ep.local_addr().unwrap(), "teasup-service listening");
+    let bound = ep.local_addr().unwrap_or(cfg.listen);
+    tracing::info!(addr = %bound, "teasup-service listening");
+
+    let _mdns = if bound.ip().is_loopback() {
+        None
+    } else {
+        let ann = discovery::announcement(&service_id.fingerprint(), bound.port());
+        match discovery::start(&ann) {
+            Ok(d) => d,
+            Err(e) => {
+                tracing::warn!("{e}");
+                None
+            }
+        }
+    };
 
     while let Some(incoming) = ep.accept().await {
         if let Ok(conn) = incoming.await {
             tracing::info!(peer = %conn.remote_address(), "client connected");
-            tokio::spawn(serve(conn, session));
+            tokio::spawn(serve_connection(conn, auth.clone(), session));
         }
     }
     Ok(())

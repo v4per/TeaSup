@@ -7,13 +7,13 @@ use std::net::IpAddr;
 pub fn validate_address(input: &str) -> Result<String, String> {
     let s = input.trim();
     if s.is_empty() {
-        return Err("????? ?? ??????".into());
+        return Err("Адрес не задан".into());
     }
     if s.contains("://") {
-        return Err("??????? IP-????? ??? ??? ??????????, ? ?? URL".into());
+        return Err("Укажите IP-адрес или имя компьютера, а не URL".into());
     }
     if s.contains('[') || s.contains(']') {
-        return Err("??????? IPv6-????? ??? ?????????? ??????".into());
+        return Err("Укажите IPv6-адрес без квадратных скобок".into());
     }
     // IP literal first (IPv6 contains ':' but is valid).
     if let Ok(ip) = s.parse::<IpAddr>() {
@@ -21,7 +21,7 @@ pub fn validate_address(input: &str) -> Result<String, String> {
     }
     // `host:port` is rejected; a bare host name must not contain ':'.
     if s.contains(':') {
-        return Err("???? ????????? ?? ????? ? ???????????? 11100".into());
+        return Err("Порт не указывается: используется порт 11100".into());
     }
     // Hostname: letters, digits, hyphen, dot; no leading/trailing hyphen in labels.
     if s.len() > 253
@@ -29,10 +29,10 @@ pub fn validate_address(input: &str) -> Result<String, String> {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
     {
-        return Err("???????????? ????? ??? ??? ??????????".into());
+        return Err("Недопустимые символы в имени компьютера".into());
     }
     if s.starts_with('.') || s.ends_with('.') || s.contains("..") {
-        return Err("???????????? ??? ??????????".into());
+        return Err("Некорректное имя компьютера".into());
     }
     Ok(s.to_string())
 }
@@ -42,7 +42,7 @@ pub fn validate_address(input: &str) -> Result<String, String> {
 pub fn normalize_mac(input: &str) -> Result<String, String> {
     let s = input.trim();
     if s.is_empty() {
-        return Err("MAC-????? ?? ??????".into());
+        return Err("MAC-адрес не задан".into());
     }
     let hex: String = s.chars().filter(|c| *c != ':' && *c != '-').collect();
     let separators_ok = {
@@ -55,21 +55,21 @@ pub fn normalize_mac(input: &str) -> Result<String, String> {
         }
     };
     if !separators_ok || hex.len() != 12 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err("???????????? MAC-????? (????? 12 ????????????????? ????)".into());
+        return Err("Некорректный MAC-адрес (нужно 12 шестнадцатеричных цифр)".into());
     }
     let mut bytes = [0u8; 6];
     for i in 0..6 {
         bytes[i] = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16)
-            .map_err(|_| "???????????? MAC-?????".to_string())?;
+            .map_err(|_| "Некорректный MAC-адрес".to_string())?;
     }
     if bytes == [0u8; 6] {
-        return Err("??????? MAC-????? ??????????".into());
+        return Err("Нулевой MAC-адрес запрещён".into());
     }
     if bytes == [0xFF; 6] {
-        return Err("????????????????? MAC-????? ??????????".into());
+        return Err("Широковещательный MAC-адрес запрещён".into());
     }
     if bytes[0] & 1 != 0 {
-        return Err("????????? (multicast) MAC-????? ??????????".into());
+        return Err("Групповой (multicast) MAC-адрес запрещён".into());
     }
     Ok(bytes
         .iter()

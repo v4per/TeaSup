@@ -21,9 +21,20 @@ anyhow = "1"
 windows-service = { workspace = true, optional = true }
 
 teasup-ipc.workspace = true
+teasup-discovery = { path = "../discovery" }
 uuid.workspace = true
-windows = { version = "0.62", features = ["Win32_System_RemoteDesktop"] }
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Threading",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Pipes",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+] }
 
 [features]
+default = ["service"]
 service = ["windows-service"]
 

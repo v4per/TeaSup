@@ -82,7 +82,8 @@ pub fn discover_broadcast(timeout: std::time::Duration) -> Vec<AgentAnnouncement
 /// Minimal mDNS advertise + browse helpers using mdns-sd.
 pub mod mdns {
     use super::*;
-    use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
+    pub use mdns_sd::ServiceDaemon;
+    use mdns_sd::{ServiceEvent, ServiceInfo};
     use std::time::Duration;
 
     /// Advertise this agent's service on the local network.

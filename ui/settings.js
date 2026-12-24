@@ -6,9 +6,9 @@ function addRow(entry = {}) {
   const tr = document.createElement("tr");
   tr.dataset.id = entry.id || ("pc-" + crypto.randomUUID().slice(0, 8));
   tr.innerHTML = `<td><input class="name" value="" /></td>
-    <td><input class="address" value="" placeholder="192.168.1.21 ??? PC-01" /></td>
+    <td><input class="address" value="" placeholder="192.168.1.21 или PC-01" /></td>
     <td><input class="mac" value="" placeholder="02:1A:2B:3C:4D:5E" /></td>
-    <td><button class="del">?</button></td>`;
+    <td><button class="del" title="Удалить">×</button></td>`;
   tr.querySelector(".name").value = entry.name || "";
   tr.querySelector(".address").value = entry.address || "";
   tr.querySelector(".mac").value = entry.mac || "";
@@ -36,7 +36,7 @@ function loadIfaces() {
   return invoke("list_interfaces").then(list => {
     const sel = byId("iface");
     const current = catalog.connection.wol_interface || "";
-    sel.replaceChildren(new Option("?????????????", ""));
+    sel.replaceChildren(new Option("Автоматически", ""));
     for (const i of list) {
       sel.appendChild(new Option(`${i.name} (${i.address} / ${i.broadcast})`, i.name));
     }
@@ -75,10 +75,10 @@ byId("save").onclick = async () => {
   };
   try {
     await invoke("apply_catalog", { catalog: payload });
-    msg.textContent = "?????????";
+    msg.textContent = "Сохранено";
     msg.className = "ok";
   } catch (e) {
-    msg.textContent = "??????: " + e;
+    msg.textContent = "Ошибка: " + e;
     msg.className = "err";
   }
 };
