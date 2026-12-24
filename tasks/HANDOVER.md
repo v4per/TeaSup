@@ -67,7 +67,7 @@ E:\TeaSup\
 
 ### 2.3. Тесты и текущий статус
 - `cargo test --workspace` — 54 теста проходят (5 интерактивных/требующих SYSTEM помечены `#[ignore]`); среди новых: `AUTH_DENIED` до hello, недоверенный ключ, `allowed_masters.txt`, pipe ACL/PID, discovery-анонс, список/выбор монитора и `capture.monitors` через worker.
-- Мультимонитор (25.12.2026): `capture::monitors()` + `DxgiCapturer::with_monitor(i)`, `capture.monitors` в worker (в `service --monitor` — через короткоживущий worker), `teasup-cli monitors` и `teasup-cli preview --monitor N`. На ПК с одним монитором: список `0|1440|900|0|0|1|\\.\DISPLAY1`, preview монитора 0 отдаёт 480×300 JPEG, несуществующий монитор завершает поток ошибкой. Выбор монитора в UI мастера и два физических монитора не проверялись.
+- Мультимонитор (25.12.2026): `capture::monitors()` + `DxgiCapturer::with_monitor(i)`, `capture.monitors` в worker (в `service --monitor` — через короткоживущий worker), `teasup-cli monitors` и `teasup-cli preview --monitor N`. На ПК с одним монитором: список `0|1440|900|0|0|1|\\.\DISPLAY1`, preview монитора 0 отдаёт 480×300 JPEG, несуществующий монитор завершает поток ошибкой. Мультимонитор не требуется (в кабинете один монитор на ПК, решение пользователя 25.12.2026); выбор монитора в UI не делаем.
 - `cargo fmt --all -- --check` и `cargo clippy --workspace --all-targets -- -D warnings` — чисто.
 - `node --check ui/main.js ui/settings.js` — ок.
 - `teasup-master.exe` стартует, окно «TeaSup Master» открывается.
@@ -96,7 +96,7 @@ $env:TEASUP_MASTER_KEYS = (Resolve-Path target/preview-test).Path
 2. **Встроить discovery в service** — сделано (25.12.2026): `discovery.rs` (`start` → UDP responder + mDNS, id `COMPUTERNAME-<fp8>`, порт и fingerprint из ключа/сокета; `address` пустой — получатель берёт IP источника). Пропускается при listen на loopback. Не проверено: mDNS-обнаружение в реальном LAN.
 3. **T10–T12 (мониторинг):**
    - 13 ПК одновременно (сейчас 1–2 на одном ПК);
-   - выбор/мультимонитор в UI (в коде захват выбранного монитора и `capture.monitors` есть; кнопка выбора на карточке — нет);
+   - мультимонитор не требуется: в кабинете один монитор на ПК (решение пользователя 25.12.2026); выбор монитора в UI не делаем;
    - проверка смены разрешения, `ACCESS_LOST` recovery, secure desktop, два физических монитора;
    - `CONTROL`-профиль (полный размер/высокий fps) — сейчас только `MONITOR` 480×3;
    - `SharedRing` для медиа (сейчас пайп-кадры до 4 МиБ; ок для 2–5 fps, для CONTROL понадобится кольцо/сжатие);
