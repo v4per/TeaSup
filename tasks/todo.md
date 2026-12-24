@@ -68,6 +68,7 @@
   - Files: `crates/capture/src/*`.
   - Частично: первый монитор, `ACCESS_LOST` reset, JPEG 480×300 на одном ПК (см. `tasks/OPENCODE_MEDIA_REPORT.md`); мультимонитор и смена разрешения не проверялись.
   - 25.12.2026: перечисление мониторов `capture::monitors()`, захват выбранного монитора (`DxgiCapturer::with_monitor`), пятое поле `monitor` в `capture.start`, команда `capture.monitors` (в service — через worker), `teasup-cli monitors|preview --monitor N`. Проверено на ПК с одним монитором (список, preview монитора 0; запрос несуществующего монитора завершает поток ошибкой).
+  - 25.12.2026: в реальной службе (`run()`, `session = None`) `capture.start`/`capture.monitors` берут первую активную сессию из `session::active_sessions()` на каждый запрос; если активной сессии нет — ответ `no active session`. Проверено на loopback запуском без `--monitor`; WTS-запуск из Session 0 — на стенде.
   - Мультимонитор не требуется (решение пользователя 25.12.2026): в кабинете один монитор на ПК, выбор монитора в UI не делаем. Проверка смены разрешения — на стенде.
 - [ ] **T11. video** — `Encoder` trait + FFmpeg H.264 SW (OpenH264/libx264), HW autodetect (NVENC/QSV/AMF), SW-фолбэк; профили MONITOR/CONTROL/DEMO.
   - Acceptance: кодирование 480p@5fps; HW при наличии, иначе SW; параметры профиля применяются.

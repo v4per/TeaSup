@@ -93,6 +93,40 @@ async fn quic_service_ping_roundtrip() {
         Some(teasup_protocol::pb::envelope::Body::Response(r)) => assert_eq!(r.message, "pong"),
         _ => panic!("expected response"),
     }
+
+    // With session = None (SCM mode) capture.monitors is routed to the active
+    // interactive session, not rejected as unsupported; here it ends without a
+    // worker binary ("worker unavailable") or, in Session 0, "no active session".
+    let (mut send, mut recv) = conn.open_bi().await.unwrap();
+    let capture = teasup_protocol::request(module::CAPTURE, action::MONITORS, vec![]);
+    let mut capture_bytes = Vec::new();
+    capture.encode(&mut capture_bytes).unwrap();
+    framing::write_frame(&mut send, &capture_bytes, CONTROL_MAX)
+        .await
+        .unwrap();
+    send.finish().unwrap();
+    let reply = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        framing::read_frame(&mut recv, CONTROL_MAX),
+    )
+    .await
+    .expect("read timeout")
+    .unwrap();
+    let resp = teasup_protocol::Envelope::decode(reply.as_slice()).unwrap();
+    match resp.body {
+        Some(teasup_protocol::pb::envelope::Body::Response(r)) => assert!(
+            r.code == 0
+                || matches!(
+                    r.message.as_str(),
+                    "no active session" | "worker unavailable" | "worker timeout"
+                ),
+            "unexpected: {} {}",
+            r.code,
+            r.message
+        ),
+        _ => panic!("expected response"),
+    }
+
     conn.close(0u32.into(), b"done");
     let _ = tokio::time::timeout(std::time::Duration::from_secs(5), server).await;
     let _ = std::fs::remove_dir_all(&dir);

@@ -103,7 +103,8 @@ fn decode(bytes: &[u8]) -> Result<Envelope> {
 
 /// Serve one QUIC connection: `auth.hello` first, then request envelopes.
 ///
-/// `session = Some(sid)` enables capture relay for an interactive (`--monitor`) service.
+/// Capture requests target `session` when given (`--monitor`), otherwise the
+/// first active interactive session (the SCM service runs in Session 0).
 pub async fn serve_connection(conn: quinn::Connection, auth: Auth, session: Option<u32>) {
     let authed = Arc::new(AtomicBool::new(false));
     while let Ok((mut send, mut recv)) = conn.accept_bi().await {
@@ -150,26 +151,34 @@ pub async fn serve_connection(conn: quinn::Connection, auth: Auth, session: Opti
                 }
                 return;
             }
-            if let Some(sid) = session {
-                if env.module == module::CAPTURE
-                    && matches!(env.body, Some(teasup_protocol::pb::envelope::Body::Request(_)))
-                {
-                    match env.action.as_str() {
-                        action::START => {
-                            monitor::relay(conn2, send, env, sid).await;
-                            return;
-                        }
-                        action::MONITORS => {
-                            let resp = monitor::call(env, sid).await;
-                            if let Ok(out) = encode(&resp) {
-                                let _ = framing::write_frame(&mut send, &out, CONTROL_MAX).await;
-                                let _ = send.finish();
-                            }
-                            return;
-                        }
-                        _ => {}
+            if env.module == module::CAPTURE
+                && matches!(env.body, Some(teasup_protocol::pb::envelope::Body::Request(_)))
+                && (env.action == action::START || env.action == action::MONITORS)
+            {
+                // SCM runs in Session 0 and gets `session = None`; pick the active
+                // interactive session on each request (class PCs have one).
+                let sid = session.or_else(|| session::active_sessions().into_iter().next());
+                let Some(sid) = sid else {
+                    let mut resp =
+                        teasup_protocol::response(&env.request_id, -1, "no active session", vec![]);
+                    resp.module = env.module.clone();
+                    resp.action = env.action.clone();
+                    if let Ok(out) = encode(&resp) {
+                        let _ = framing::write_frame(&mut send, &out, CONTROL_MAX).await;
+                        let _ = send.finish();
                     }
+                    return;
+                };
+                if env.action == action::START {
+                    monitor::relay(conn2, send, env, sid).await;
+                    return;
                 }
+                let resp = monitor::call(env, sid).await;
+                if let Ok(out) = encode(&resp) {
+                    let _ = framing::write_frame(&mut send, &out, CONTROL_MAX).await;
+                    let _ = send.finish();
+                }
+                return;
             }
             let resp = dispatch(&env, &payload);
             if let Ok(out) = encode(&resp) {
