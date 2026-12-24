@@ -2,30 +2,45 @@ const { invoke, Channel } = window.__TAURI__.core;
 const byId = id => document.getElementById(id);
 
 function createCard(agent) {
-  const {id, address, port} = agent;
+  const { id, name, address, port, mac } = agent;
   const card = document.createElement("div");
   card.className = "agent";
   card.innerHTML = `<h3></h3><div class="muted addr"></div>
-    <div class="muted identity"></div><div class="muted fingerprint"></div>
-    <canvas hidden></canvas><button>Ping</button>
-    <button class="watch">Просмотр</button> <span class="status muted"></span>
+    <div class="muted identity"></div><div class="muted mac"></div>
+    <div class="muted fingerprint"></div>
+    <canvas hidden></canvas>
+    <button class="ping">Ping</button>
+    <button class="watch">????????</button>
+    <button class="wake">????????</button>
+    <span class="status muted"></span>
     <div class="video muted" role="status"></div>`;
   const find = selector => card.querySelector(selector);
-  find("h3").textContent = agent.name;
+  find("h3").textContent = name;
   find(".addr").textContent = address + ":" + port;
   find(".identity").textContent = "id: " + id;
+  find(".mac").textContent = mac ? "MAC: " + mac : "MAC ?? ??????";
   find(".fingerprint").textContent = "fp: " + (agent.fingerprint || "?");
-  find("button").onclick = async () => {
+  find(".ping").onclick = async () => {
     const status = find(".status");
-    status.textContent = "…";
+    status.textContent = "?";
     try {
-      const res = await invoke("ping_agent", {id,address,port});
+      const res = await invoke("ping_agent", { id, address, port });
       status.textContent = res.message;
       status.className = "status " + (res.ok ? "ok" : "fail");
     } catch (e) {
       status.textContent = String(e);
       status.className = "status fail";
     }
+  };
+  const wake = find(".wake");
+  if (!mac) {
+    wake.title = "??????? MAC-????? ? ?????????????";
+  }
+  wake.onclick = async () => {
+    const status = find(".status");
+    const [res] = await invoke("wake_agents", { ids: [id] });
+    status.textContent = res.status;
+    status.className = "status " + (res.status.startsWith("?????") ? "ok" : "fail");
   };
   const button = find(".watch");
   const status = find(".video");
@@ -39,7 +54,7 @@ function createCard(agent) {
     if (decoder?.state === "configured") decoder.close();
     canvas.hidden = true;
     canvas.width = 0;
-    button.textContent = "Просмотр";
+    button.textContent = "????????";
     status.textContent = "";
     invoke("stop_monitor", { ticket }).catch(console.error);
   };
@@ -47,8 +62,8 @@ function createCard(agent) {
     if (active) return card.stopPreview();
     const ticket = crypto.randomUUID();
     const session = active = { ticket };
-    button.textContent = "Остановить";
-    status.textContent = "Подключение…";
+    button.textContent = "??????????";
+    status.textContent = "????????????";
     function fail(error) {
       if (active !== session) return;
       card.stopPreview();
@@ -65,7 +80,7 @@ function createCard(agent) {
         }
         ctx.drawImage(image, 0, 0);
         canvas.hidden = false;
-        status.textContent = codec + " · " + w + " × " + h;
+        status.textContent = codec + " ? " + w + " ? " + h;
       } finally { image.close(); }
     }
     const frames = new Channel();
@@ -75,21 +90,21 @@ function createCard(agent) {
         const data = new Uint8Array(packet, 8);
         if (data[0] === 255 && data[1] === 216) {
           session.busy = true;
-          draw(await createImageBitmap(new Blob([data], {type:"image/jpeg"})), "JPEG");
+          draw(await createImageBitmap(new Blob([data], { type: "image/jpeg" })), "JPEG");
         } else {
           if (!session.decoder) {
-            if (!window.VideoDecoder) throw Error("WebCodecs недоступен");
-            const i = data.findIndex((v,j) => j >= 3 && (v & 31) === 7 &&
+            if (!window.VideoDecoder) throw Error("WebCodecs ??????????");
+            const i = data.findIndex((v, j) => j >= 3 && (v & 31) === 7 &&
               data[j-1] === 1 && data[j-2] === 0 && data[j-3] === 0);
-            if (i < 0 || i + 3 >= data.length) throw Error("Нет SPS H.264");
-            const codec = "avc1." + Array.from(data.slice(i+1,i+4),
-              v => v.toString(16).padStart(2,"0")).join("");
-            session.decoder = new VideoDecoder({output: f => draw(f,"H.264"), error:fail});
-            session.decoder.configure({codec, optimizeForLatency:true});
+            if (i < 0 || i + 3 >= data.length) throw Error("??? SPS H.264");
+            const codec = "avc1." + Array.from(data.slice(i+1, i+4),
+              v => v.toString(16).padStart(2, "0")).join("");
+            session.decoder = new VideoDecoder({ output: f => draw(f, "H.264"), error: fail });
+            session.decoder.configure({ codec, optimizeForLatency: true });
           }
           if (session.decoder.decodeQueueSize < 2) {
-            const timestamp = Number(new DataView(packet).getBigInt64(0,true));
-            session.decoder.decode(new EncodedVideoChunk({type:"key",timestamp,data}));
+            const timestamp = Number(new DataView(packet).getBigInt64(0, true));
+            session.decoder.decode(new EncodedVideoChunk({ type: "key", timestamp, data }));
           }
         }
       } catch (e) { fail(e); }
@@ -109,16 +124,9 @@ async function refresh() {
   grid.replaceChildren(...list.map(createCard));
 }
 byId("refresh").onclick = refresh;
+byId("settings").onclick = () => invoke("open_settings");
 byId("discover").onclick = async () => {
-  await invoke("discover", {timeoutMs:1500});
-  await refresh();
-};
-byId("add").onsubmit = async e => {
-  e.preventDefault();
-  await invoke("add_agent", {
-    id:byId("id").value, name:byId("name").value, address:byId("address").value,
-    port:Number(byId("port").value), fingerprint:byId("fingerprint").value
-  });
+  await invoke("discover", { timeoutMs: 1500 });
   await refresh();
 };
 invoke("master_fingerprint").then(fp => { byId("fp").textContent = fp; });

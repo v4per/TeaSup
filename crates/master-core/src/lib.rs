@@ -1,7 +1,12 @@
-//! Master core: agent registry, connection pool and typed commands to agents.
+//! Master core: agent catalog, connection pool and typed commands to agents.
 //!
 //! Trust boundary: the webview only reaches the network through the narrow
 //! Tauri commands in the `teasup-master` crate; all crypto lives here.
+
+pub mod address;
+pub mod catalog;
+pub mod resolve;
+pub mod wol;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -20,6 +25,14 @@ use teasup_crypto::{store, Identity, TlsIdentity};
 use teasup_protocol::{action, module, Envelope, MediaFrame};
 use teasup_transport::{client_endpoint, connect, framing};
 
+pub use address::{mac_bytes, normalize_mac, validate_address};
+pub use catalog::{
+    default_catalog_path, default_port, load as load_catalog, save as save_catalog, validate_entry, Catalog,
+    CatalogEntry, ConnectionSettings,
+};
+pub use resolve::resolve_endpoint;
+pub use wol::{list_interfaces, magic_packet, send_magic_packet, InterfaceInfo};
+
 /// An agent known to the master (persisted by device_id).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AgentEntry {
@@ -29,6 +42,37 @@ pub struct AgentEntry {
     pub port: u16,
     pub fingerprint: String,
     pub trusted: bool,
+    /// Optional MAC for Wake-on-LAN.
+    #[serde(default)]
+    pub mac: Option<String>,
+}
+
+impl From<CatalogEntry> for AgentEntry {
+    fn from(c: CatalogEntry) -> Self {
+        Self {
+            id: c.id,
+            name: c.name,
+            address: c.address,
+            port: c.port,
+            fingerprint: c.fingerprint,
+            trusted: c.trusted,
+            mac: c.mac,
+        }
+    }
+}
+
+impl From<AgentEntry> for CatalogEntry {
+    fn from(a: AgentEntry) -> Self {
+        Self {
+            id: a.id,
+            name: a.name,
+            address: a.address,
+            mac: a.mac,
+            port: a.port,
+            fingerprint: a.fingerprint,
+            trusted: a.trusted,
+        }
+    }
 }
 
 /// Result of a `ping` probe.
@@ -38,7 +82,14 @@ pub struct PingResult {
     pub message: String,
 }
 
-/// Master state: identities, pinned peer cert, agent registry, live connections.
+/// Result of a Wake-on-LAN send for one computer.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WolResult {
+    pub id: String,
+    pub status: String,
+}
+
+/// Master state: identities, pinned peer cert, catalog, live connections.
 pub struct MasterCore {
     keys_dir: PathBuf,
     master_id: Identity,
@@ -47,17 +98,26 @@ pub struct MasterCore {
     pinned_service_cert: Option<Vec<u8>>,
     agents: Arc<Mutex<HashMap<String, AgentEntry>>>,
     conns: Arc<Mutex<HashMap<String, quinn::Connection>>>,
+    /// Persistent catalog path (user profile).
+    catalog_path: PathBuf,
+    /// Connection settings (discovery/timeout/WoL interface).
+    settings: Arc<Mutex<ConnectionSettings>>,
 }
 
 impl MasterCore {
     /// Create from a keys dir containing `master.seed` and `service.seed`/`service.crt`.
+    /// Loads the user catalog from `default_catalog_path()`.
     pub fn new(keys_dir: impl Into<PathBuf>) -> Result<Self> {
+        Self::with_catalog(keys_dir, default_catalog_path())
+    }
+
+    /// Create with an explicit catalog path (used by tests/configurator).
+    pub fn with_catalog(keys_dir: impl Into<PathBuf>, catalog_path: impl Into<PathBuf>) -> Result<Self> {
         let keys_dir = keys_dir.into();
         std::fs::create_dir_all(&keys_dir).map_err(Error::Io)?;
         let master_id = store::load_or_create_identity(&keys_dir.join("master.seed").to_string_lossy())?;
         let master_tls = TlsIdentity::from_identity(&master_id)?;
 
-        // Pin the service cert if present next to the seeds.
         let cert_path = keys_dir.join("service.crt");
         let pinned_service_cert = if cert_path.exists() {
             Some(std::fs::read(&cert_path).map_err(Error::Io)?)
@@ -66,13 +126,22 @@ impl MasterCore {
             Some(TlsIdentity::from_identity(&sid)?.cert_der)
         };
 
+        let catalog_path = catalog_path.into();
+        let catalog = load_catalog(&catalog_path).unwrap_or_default();
+        let mut agents = HashMap::new();
+        for e in catalog.entries {
+            agents.insert(e.id.clone(), AgentEntry::from(e));
+        }
+
         Ok(Self {
             keys_dir,
             master_id,
             master_tls,
             pinned_service_cert,
-            agents: Arc::new(Mutex::new(HashMap::new())),
+            agents: Arc::new(Mutex::new(agents)),
             conns: Arc::new(Mutex::new(HashMap::new())),
+            catalog_path,
+            settings: Arc::new(Mutex::new(catalog.connection)),
         })
     }
 
@@ -84,9 +153,75 @@ impl MasterCore {
         &self.keys_dir
     }
 
+    pub fn catalog_path(&self) -> &PathBuf {
+        &self.catalog_path
+    }
+
+    /// Connection settings snapshot.
+    pub async fn settings(&self) -> ConnectionSettings {
+        self.settings.lock().await.clone()
+    }
+
+    /// Update connection settings and persist the catalog.
+    pub async fn set_settings(&self, settings: ConnectionSettings) -> Result<()> {
+        *self.settings.lock().await = settings;
+        self.persist_catalog().await
+    }
+
+    /// Persist the in-memory agent list + settings to the catalog file.
+    pub async fn persist_catalog(&self) -> Result<()> {
+        let entries: Vec<CatalogEntry> = {
+            let map = self.agents.lock().await;
+            let mut v: Vec<CatalogEntry> = map.values().cloned().map(CatalogEntry::from).collect();
+            v.sort_by(|a, b| a.name.cmp(&b.name));
+            v
+        };
+        let connection = self.settings.lock().await.clone();
+        let catalog = Catalog { entries, connection };
+        save_catalog(&self.catalog_path, &catalog)
+    }
+
+    /// Replace the whole catalog (configurator "Save"): validates entries, drops
+    /// stale connections and persists atomically.
+    pub async fn apply_catalog(&self, catalog: Catalog) -> std::result::Result<(), String> {
+        let mut validated = Vec::new();
+        for e in catalog.entries {
+            validated.push(validate_entry(&e)?);
+        }
+        let mut map = HashMap::new();
+        for e in validated {
+            map.insert(e.id.clone(), AgentEntry::from(e));
+        }
+        let mut conns = self.conns.lock().await;
+        conns.clear();
+        *self.agents.lock().await = map;
+        *self.settings.lock().await = catalog.connection;
+        self.persist_catalog().await.map_err(|e| e.to_string())
+    }
+
+    /// Current catalog document (entries + settings).
+    pub async fn catalog(&self) -> Catalog {
+        let entries: Vec<CatalogEntry> = {
+            let map = self.agents.lock().await;
+            let mut v: Vec<CatalogEntry> = map.values().cloned().map(CatalogEntry::from).collect();
+            v.sort_by(|a, b| a.name.cmp(&b.name));
+            v
+        };
+        Catalog {
+            entries,
+            connection: self.settings.lock().await.clone(),
+        }
+    }
+
     /// Register or update an agent in the in-memory registry.
     pub async fn upsert_agent(&self, entry: AgentEntry) {
         self.agents.lock().await.insert(entry.id.clone(), entry);
+    }
+
+    /// Remove an agent and its connection.
+    pub async fn remove_agent(&self, id: &str) {
+        self.agents.lock().await.remove(id);
+        self.conns.lock().await.remove(id);
     }
 
     /// List known agents.
@@ -97,10 +232,23 @@ impl MasterCore {
         v
     }
 
-    /// Open (or reuse) a QUIC connection to `addr` pinned to the service cert.
+    /// Find an agent by id.
+    pub async fn get_agent(&self, id: &str) -> Option<AgentEntry> {
+        self.agents.lock().await.get(id).cloned()
+    }
+
+    /// Resolve an agent address (name/IP) to a socket address using its port.
+    pub async fn resolve_agent(entry: &AgentEntry) -> Result<SocketAddr> {
+        resolve::resolve_endpoint(&entry.address, entry.port).await
+    }
+
+    /// Open (or reuse) a QUIC connection pinned to the service cert.
+    ///
+    /// Reuses a live connection only for the same resolved address; a changed
+    /// address (DHCP) drops the old connection first.
     pub async fn connection(&self, id: &str, addr: SocketAddr) -> Result<quinn::Connection> {
         if let Some(conn) = self.conns.lock().await.get(id) {
-            if conn.close_reason().is_none() {
+            if conn.close_reason().is_none() && conn.remote_address() == addr {
                 return Ok(conn.clone());
             }
         }
@@ -157,9 +305,81 @@ impl MasterCore {
             }),
         }
     }
+
+    /// Ping a catalog agent by id, resolving its address on every call.
+    pub async fn ping_agent(&self, id: &str) -> Result<PingResult> {
+        let entry = self
+            .get_agent(id)
+            .await
+            .ok_or_else(|| Error::InvalidInput(format!("unknown agent: {id}")))?;
+        let addr = Self::resolve_agent(&entry).await?;
+        self.ping(id, addr).await
+    }
+
+    /// Send a Wake-on-LAN magic packet to an agent identified by its MAC.
+    pub async fn wake_agent(&self, id: &str) -> WolResult {
+        let entry = match self.get_agent(id).await {
+            Some(e) => e,
+            None => {
+                return WolResult {
+                    id: id.to_string(),
+                    status: "??????: ????? ?? ??????".into(),
+                }
+            }
+        };
+        let Some(mac_str) = entry.mac.as_deref() else {
+            return WolResult {
+                id: id.to_string(),
+                status: "????????: ??? MAC".into(),
+            };
+        };
+        let Some(mac) = address::mac_bytes(mac_str) else {
+            return WolResult {
+                id: id.to_string(),
+                status: "????????: ??? MAC".into(),
+            };
+        };
+        let settings = self.settings.lock().await.clone();
+        let broadcast = select_broadcast(&settings.wol_interface);
+        match wol::send_magic_packet(mac, broadcast) {
+            Ok(()) => WolResult {
+                id: id.to_string(),
+                status: "????? ?????????".into(),
+            },
+            Err(e) => WolResult {
+                id: id.to_string(),
+                status: format!("?????? ????????: {e}"),
+            },
+        }
+    }
+
+    /// Wake a group of agents; returns an individual result for each.
+    pub async fn wake_group(&self, ids: &[String]) -> Vec<WolResult> {
+        let mut out = Vec::new();
+        for id in ids {
+            out.push(self.wake_agent(id).await);
+        }
+        out
+    }
+}
+
+/// Choose the broadcast address: a named interface if configured, else the first LAN one.
+pub fn select_broadcast(iface_name: &str) -> std::net::Ipv4Addr {
+    let list = list_interfaces();
+    if !iface_name.is_empty() {
+        if let Some(i) = list.iter().find(|i| i.name == iface_name) {
+            return i.broadcast;
+        }
+    }
+    list.first()
+        .map(|i| i.broadcast)
+        .unwrap_or_else(|| std::net::Ipv4Addr::new(255, 255, 255, 255))
 }
 
 /// Discover agents on the LAN (UDP broadcast + mDNS) and upsert them.
+///
+/// Uses the announced address (not loopback); an entry with a known id is not
+/// duplicated, and manual fields (name, MAC, address) are preserved.
 pub async fn discover_agents(core: &MasterCore, timeout_ms: u64) -> Vec<AgentEntry> {
     let mut found = Vec::new();
     let dur = std::time::Duration::from_millis(timeout_ms);
@@ -169,17 +389,34 @@ pub async fn discover_agents(core: &MasterCore, timeout_ms: u64) -> Vec<AgentEnt
         if a.id.is_empty() && a.name.is_empty() {
             continue;
         }
-        let entry = AgentEntry {
-            id: if a.id.is_empty() {
-                a.name.clone()
-            } else {
-                a.id.clone()
+        let id = if a.id.is_empty() {
+            a.name.clone()
+        } else {
+            a.id.clone()
+        };
+        let address = if a.address.is_empty() {
+            "127.0.0.1".to_string()
+        } else {
+            a.address.clone()
+        };
+        // Existing entry: keep manual name/address/MAC; fill fingerprint if empty.
+        let existing = core.get_agent(&id).await;
+        let entry = match existing {
+            Some(mut e) => {
+                if e.fingerprint.is_empty() {
+                    e.fingerprint = a.fingerprint.clone();
+                }
+                e
+            }
+            None => AgentEntry {
+                id: id.clone(),
+                name: a.name.clone(),
+                address,
+                port: a.port,
+                fingerprint: a.fingerprint.clone(),
+                trusted: false,
+                mac: None,
             },
-            name: a.name.clone(),
-            address: "127.0.0.1".into(),
-            port: a.port,
-            fingerprint: a.fingerprint.clone(),
-            trusted: false,
         };
         core.upsert_agent(entry.clone()).await;
         found.push(entry);
@@ -187,7 +424,7 @@ pub async fn discover_agents(core: &MasterCore, timeout_ms: u64) -> Vec<AgentEnt
     found
 }
 
-/// Parse `host:port` into a SocketAddr.
+/// Legacy helper: parse `host:port` into a SocketAddr (numeric IP only).
 pub fn parse_addr(host: &str, port: u16) -> Option<SocketAddr> {
     let s = format!("{host}:{port}");
     s.parse().ok()

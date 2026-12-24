@@ -6,17 +6,16 @@
   <title>TeaSup Master</title>
   <style>
     body { font-family: system-ui, sans-serif; margin: 0; padding: 16px; background:#111; color:#eee; }
-    header { display:flex; gap:12px; align-items:center; margin-bottom:16px; }
+    header { display:flex; gap:12px; align-items:center; margin-bottom:16px; flex-wrap:wrap; }
     input, button { padding:8px 10px; border-radius:6px; border:1px solid #444; background:#1c1c1c; color:#eee; }
     button { cursor:pointer; }
-    #agents { display:grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap:12px; }
+    #agents { display:grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap:12px; }
     .agent { padding:12px; border:1px solid #333; border-radius:8px; background:#1a1a1a; }
     .agent h3 { margin:0 0 6px; font-size:15px; }
     .muted { color:#aaa; font-size:12px; }
     .agent, header { overflow-wrap:anywhere; }
-    header { flex-wrap:wrap; }
     canvas { width:100%; margin:10px 0; border-radius:4px; }
-    .agent button { margin:8px 0; }
+    .agent button { margin:8px 4px 8px 0; }
     .ok { color:#4caf50; } .fail { color:#f44336; }
   </style>
 </head>
@@ -26,15 +25,8 @@
     <span class="muted">fingerprint: <span id="fp">?</span></span>
     <button id="discover">Discover LAN</button>
     <button id="refresh">Refresh</button>
+    <button id="settings">?????????</button>
   </header>
-  <form id="add" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:16px;">
-    <input id="id" placeholder="id" value="pc-01" />
-    <input id="name" placeholder="name" value="PC-01" />
-    <input id="address" placeholder="address" value="127.0.0.1" />
-    <input id="port" placeholder="port" type="number" value="11100" />
-    <input id="fingerprint" placeholder="fingerprint" value="" />
-    <button type="submit">Add agent</button>
-  </form>
   <div id="agents"></div>
   <script type="module" src="./main.js"></script>
 </body>

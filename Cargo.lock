@@ -1638,6 +1638,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "if-addrs"
+version = "0.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "66e27d2dfde140aa27f47efd755d684f7149e8144084b1ccca0c09870b1fca05"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "image"
 version = "0.25.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1925,7 +1935,7 @@ checksum = "8f8b7c8adf0f20ef79dcd97e3d53ef9b733ed47496611a9abbccd2f8fd4eeaef"
 dependencies = [
  "fastrand",
  "flume",
- "if-addrs",
+ "if-addrs 0.15.0",
  "log",
  "mio",
  "socket-pktinfo",
@@ -3811,7 +3821,7 @@ dependencies = [
 
 [[package]]
 name = "teasup-capture"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "teasup-common",
  "teasup-video",
@@ -3821,7 +3831,7 @@ dependencies = [
 
 [[package]]
 name = "teasup-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "prost",
@@ -3835,7 +3845,7 @@ dependencies = [
 
 [[package]]
 name = "teasup-common"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "thiserror 2.0.24",
@@ -3845,7 +3855,7 @@ dependencies = [
 
 [[package]]
 name = "teasup-crypto"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ed25519-dalek",
  "rand 0.8.8",
@@ -3861,7 +3871,7 @@ dependencies = [
 
 [[package]]
 name = "teasup-discovery"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "mdns-sd",
  "serde",
@@ -3870,7 +3880,7 @@ dependencies = [
 
 [[package]]
 name = "teasup-ipc"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "prost",
  "teasup-common",
@@ -3882,7 +3892,7 @@ dependencies = [
 
 [[package]]
 name = "teasup-master"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -3899,8 +3909,9 @@ dependencies = [
 
 [[package]]
 name = "teasup-master-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
+ "if-addrs 0.16.0",
  "prost",
  "quinn",
  "serde",
@@ -3913,11 +3924,12 @@ dependencies = [
  "teasup-transport",
  "tokio",
  "tracing",
+ "windows",
 ]
 
 [[package]]
 name = "teasup-protocol"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "prost",
  "prost-build",
@@ -3930,7 +3942,7 @@ dependencies = [
 
 [[package]]
 name = "teasup-service"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "prost",
@@ -3950,7 +3962,7 @@ dependencies = [
 
 [[package]]
 name = "teasup-transport"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "quinn",
@@ -3965,7 +3977,7 @@ dependencies = [
 
 [[package]]
 name = "teasup-video"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "image",
  "jpeg-encoder",
@@ -3975,7 +3987,7 @@ dependencies = [
 
 [[package]]
 name = "teasup-worker"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "prost",

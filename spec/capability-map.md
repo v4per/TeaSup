@@ -26,10 +26,12 @@
 | `chat` | Адресные/широковещательные сообщения | `core` | worker + service |
 | `recorder` | Запись потока в MP4/MKV (FFmpeg) на мастере | `core`, `capture-video` | master-core |
 | `layout-groups` | 2D-схема рассадки и подгруппы ПК | `master` | master-core + UI |
+| `configurator` | Каталог ПК, подключение по IP или имени без порта, MAC и Wake-on-LAN | `master`, `discovery` (интеграция) | master-core + отдельное окно Tauri |
 
 ## Build order (MVP → Post-MVP)
 
 1. `core` → `service` + `worker` + `master` (skeleton, handshake) → `discovery`.
+   - После каркаса Master и discovery: `configurator` (T9a–T9b). Пробуждение на стороне Master не зависит от `power-session`.
 2. `capture-video` (monitor) → `input-lock` (control + блокировка) — **MVP**.
 3. Post-MVP P1: `terminal`, `net-control`, `files-work`, `classroom`, `desktop-launch`, `windows-manager`, `demo-exhibit` (Exhibit + аннотации), `clipboard`, `power-session`, `layout-groups`.
 4. Post-MVP P2: `usb`, `chat`, базовый `Master→Students` demo, `recorder`, упаковка/безопасность.

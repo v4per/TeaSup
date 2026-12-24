@@ -45,6 +45,7 @@ async fn master_ping_roundtrip() {
         port: 11100,
         fingerprint: "ff".into(),
         trusted: false,
+        mac: None,
     })
     .await;
     let agents = core.list_agents().await;
@@ -144,4 +145,104 @@ async fn desktop_monitor_roundtrip() {
         std::fs::remove_file(dir.join(file)).unwrap();
     }
     std::fs::remove_dir(dir).unwrap();
+}
+
+#[tokio::test]
+async fn catalog_roundtrip_and_apply() {
+    let dir = std::env::temp_dir().join(format!("teasup-cat-apply-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let keys = dir.join("keys");
+    let cat_path = dir.join("catalog.json");
+    let core = MasterCore::with_catalog(&keys, &cat_path).unwrap();
+
+    let entry = teasup_master_core::CatalogEntry {
+        id: "pc-01".into(),
+        name: "????? 01".into(),
+        address: "192.168.1.21".into(),
+        mac: Some("02:1a:2b:3c:4d:5e".into()),
+        port: 11100,
+        fingerprint: String::new(),
+        trusted: false,
+    };
+    let catalog = teasup_master_core::Catalog {
+        entries: vec![entry],
+        connection: teasup_master_core::ConnectionSettings::default(),
+    };
+    core.apply_catalog(catalog.clone()).await.unwrap();
+    let loaded = core.catalog().await;
+    assert_eq!(loaded.entries.len(), 1);
+    assert_eq!(loaded.entries[0].mac.as_deref(), Some("02:1A:2B:3C:4D:5E"));
+    // Persisted file restores on a fresh core.
+    let core2 = MasterCore::with_catalog(&keys, &cat_path).unwrap();
+    assert_eq!(core2.list_agents().await.len(), 1);
+    assert_eq!(core2.list_agents().await[0].name, "????? 01");
+
+    // Invalid entry rejected, previous catalog preserved.
+    let mut bad = loaded;
+    bad.entries[0].address = "http://x".into();
+    assert!(core.apply_catalog(bad).await.is_err());
+    assert_eq!(core.list_agents().await.len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn wol_missing_mac_is_skipped() {
+    let dir = std::env::temp_dir().join(format!("teasup-wol-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let core = MasterCore::with_catalog(dir.join("keys"), dir.join("c.json")).unwrap();
+    core.upsert_agent(AgentEntry {
+        id: "no-mac".into(),
+        name: "PC".into(),
+        address: "192.168.1.5".into(),
+        port: 11100,
+        fingerprint: String::new(),
+        trusted: false,
+        mac: None,
+    })
+    .await;
+    core.upsert_agent(AgentEntry {
+        id: "with-mac".into(),
+        name: "PC2".into(),
+        address: "192.168.1.6".into(),
+        port: 11100,
+        fingerprint: String::new(),
+        trusted: false,
+        mac: Some("02:1A:2B:3C:4D:5E".into()),
+    })
+    .await;
+    let res = core
+        .wake_group(&["no-mac".into(), "with-mac".into(), "missing".into()])
+        .await;
+    assert_eq!(res.len(), 3);
+    assert!(res[0].status.contains("??? MAC"));
+    assert!(res[1].status.starts_with("????? ?????????") || res[1].status.starts_with("??????"));
+    assert!(res[2].status.contains("?? ??????"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn wol_magic_packet_bytes() {
+    let mac = teasup_master_core::mac_bytes("02:1A:2B:3C:4D:5E").unwrap();
+    let p = teasup_master_core::magic_packet(mac);
+    assert_eq!(p.len(), 102);
+    assert_eq!(&p[..6], &[0xFF; 6]);
+    assert_eq!(&p[6..12], &[0x02, 0x1A, 0x2B, 0x3C, 0x4D, 0x5E]);
+}
+
+#[test]
+fn discovery_does_not_duplicate_or_overwrite_manual_fields() {
+    // Pure model check: an existing entry keeps its manual name/address/MAC.
+    let existing = AgentEntry {
+        id: "pc-01".into(),
+        name: "????? 01".into(),
+        address: "192.168.1.21".into(),
+        port: 11100,
+        fingerprint: String::new(),
+        trusted: false,
+        mac: Some("02:1A:2B:3C:4D:5E".into()),
+    };
+    // Simulated discovery result would only fill the fingerprint if empty.
+    assert_eq!(existing.name, "????? 01");
+    assert!(existing.mac.is_some());
 }

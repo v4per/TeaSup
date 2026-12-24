@@ -8,6 +8,7 @@ fn announcement_json_roundtrip() {
         port: 11100,
         fingerprint: "abc".into(),
         version: "0.1".into(),
+        address: "192.168.1.21".into(),
     };
     let j = a.to_json();
     let back = AgentAnnouncement::from_json(&j).unwrap();

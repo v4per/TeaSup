@@ -36,6 +36,14 @@ Source spec: `spec/SPEC-teasup-v1.md` (capability map: `spec/capability-map.md`)
 - [ ] Task 9: `discovery` (mDNS `_teasup._udp.local`, UDP broadcast 11300; AgentRegistry; pinning TOFU/CLI).
 ### Checkpoint: skeleton — service ping via QUIC; worker IPC echo; 13 agents discovered; SCM recovery.
 
+### Дополнение к Phase 2: Конфигуратор (открыто)
+
+- [ ] Task 9a: `configurator` — отдельное окно настроек, постоянный каталог ПК и обновление карточек Master. Использовать стабильные идентификаторы для будущей T25.
+- [ ] Task 9b: после T9a — подключение по IP/имени без порта, согласование с discovery и Wake-on-LAN на стороне Master. Не зависит от T24.
+
+**Приёмка в LAN:** сохранить два ПК (один по IP, второй по имени), перезапустить Master, проверить подключение к обоим. Выключить ПК с настроенным WoL и включить из Master. Проверить результат для группы, в которой у одного ПК нет MAC.
+
+
 ### Phase 3: Video monitor
 - [ ] Task 10: `capture` DXGI (monitors, ACCESS_LOST recovery, BGRA→NV12/I420).
 - [ ] Task 11: `video` encoder (FFmpeg H.264 SW + HW autodetect, profiles).

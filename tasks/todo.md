@@ -46,6 +46,18 @@
 ### Checkpoint: Skeleton
 - [ ] Служба переживает kill/recovery; 13 агентов в списке; handshake/auth ok.
 
+### Дополнение к Phase 2: Конфигуратор
+
+- [x] **T9a. Отдельное окно настроек и каталог ПК** — [спецификация, п. 8.18.1](../spec/SPEC-teasup-v1.md).
+  - Files: `ui/`, `crates/master/src/main.rs`, `crates/master-core/src/lib.rs`.
+  - Перенести добавление ПК из основного окна. Реализовать редактирование, удаление, параметры подключения и WoL, проверку адреса и MAC, сохранение в профиле пользователя.
+  - Verify: проверить адреса и MAC по спецификации, отмену, ошибку записи, обновление карточек и восстановление после перезапуска.
+- [x] **T9b. Подключение и Wake-on-LAN** — после T9a.
+  - Files: `crates/master-core/`, `crates/master/`, `ui/`, интеграция с `crates/discovery/`.
+  - Разрешать имя при каждом новом соединении, использовать реальный адрес обнаруженного ПК, сохранять ручные поля и проверку ключа. Добавить «Включить» для одного ПК и группы.
+  - Verify: проверить смену IP и недоступное имя, отсутствие дублей при discovery, отказ при подмене ключа, байты magic packet и пропуск ПК без MAC. На реальном стенде проверить пробуждение и последующий Ping отдельно.
+
+
 ## Phase 3: Video monitor
 - [ ] **T10. capture** — DXGI `IDXGIOutputDuplication`, мультимонитор, `ACCESS_LOST` recovery, конвертация BGRA→NV12/I420.
   - Acceptance: захват каждого монитора; после смены разрешения поток восстанавливается.
@@ -132,3 +144,5 @@
 - **Phase 2 (T7, T9, T6b) — done.** `teasup-worker` (IPC-клиент, `ipc.hello` с session_id/token, `ModuleManager` allow-list только сессионных модулей; 5 тестов). `teasup-discovery` (mDNS `_teasup._udp.local` + UDP broadcast 11300 `TEASUP?`); 1 тест. `teasup-service --features service` — Windows Service entry (`windows-service` 0.6/0.8 `define_windows_service!`, SCM start/stop, `--service`). 24 теста, clippy/fmt clean.
   - Осталось: T8 `master-core` + Tauri 2 UI (сейчас только CLI-клиент), интеграция worker<->service через pipe в `serve_connection`, discovery в service/master.
 - **T8 — done.** `teasup-master-core` (AgentEntry registry, connection pool, pinned service cert, `ping`, `discover_agents`; 2 tests). `teasup-master` Tauri 2 app: commands `list_agents`, `add_agent`, `ping_agent`, `discover`, `master_fingerprint`; static UI `ui/{index.html,main.js}`; icons/icon.ico; window "TeaSup Master" verified starts (process alive, title shown). Tauri 2.13 + WebView2. Workspace: 26 tests, clippy/fmt clean.
+- **T9a/T9b — done (same-host checks).** `master-core`: modules `address` (validate IP/IPv6/hostname, no port/URL; MAC normalize/reject zero/multicast/broadcast), `catalog` (user-profile JSON + atomic replace via MoveFileExW), `resolve` (async name resolution per connection), `wol` (102-byte magic packet, UDP broadcast:9, interfaces). Tauri: commands get_catalog/apply_catalog/get_settings/set_settings/remove_agent/list_interfaces/wake_agents/open_settings, ping/monitor resolve names; separate "settings" window (ui/settings.html+js: Computers/Connection/WoL) + main window buttons "Настройки"/"Включить". Discovery fills real address, keeps manual fields, no duplicate ids. 45 workspace tests; clippy/fmt clean; master window starts.
+  - Manual on LAN: rename/IP change/no-duplicate/key-mismatch, waking a powered-off PC with WoL + subsequent Ping — not yet verified on a real stand.

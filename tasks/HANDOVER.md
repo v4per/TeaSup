@@ -1,0 +1,200 @@
+﻿# TeaSup — передача работы другому агенту (handover)
+
+> Дата: 25.12.2026. Состояние рабочей копии: локальные коммиты `ed602d2` (документация) и `5c51d47` (медиа-путь), поверх них — незакоммиченные изменения T9a/T9b.
+> Читать в первую очередь: `AGENTS.md`, `spec/SPEC-teasup-v1.md`, `TeaSup_Architecture.md`, `tasks/todo.md`, `tasks/plan.md`, `tasks/OPENCODE_MEDIA_REPORT.md`.
+
+---
+
+## 0. Что это и какой контекст
+
+- **TeaSup** — система управления компьютерным классом для Windows 10/11 (13 ПК: 12 ученических + 1 учительский), Rust. Вдохновлена Veyon, но с собственным протоколом (QUIC/TLS 1.3), своим видеотрактом (DXGI + JPEG/FFmpeg), без RFB/VNC.
+- **Жёсткие ограничения:** только Windows 10/11; **никаких драйверов ядра** (всё user-space от службы `SYSTEM`); весь сетевой трафик — QUIC/TLS 1.3; аудиопоток, контроль печати, кейлоггер/eSafety и Linux-агент **не нужны**.
+- **Документы-источники истины** (читать перед работой):
+  - `spec/SPEC-teasup-v1.md` — полная спецификация V1 (стек, модули, протокол, безопасность, критерии приёмки, §8.18.1 — конфигуратор).
+  - `TeaSup_Architecture.md` — архитектура (процессы, IPC, QUIC-потоки, модули §8, план §10).
+  - `spec/capability-map.md` — карта модулей и порядок сборки.
+  - `tasks/todo.md` — 25 задач T1–T25 + доп. T9a/T9b; `tasks/plan.md` — план фаз.
+  - `tasks/OPENCODE_MEDIA_REPORT.md` — отчёт по медиа-пути (T10–T12), что именно проверено.
+  - `README.md` — пользовательская вводная (частично устарел, см. §6).
+  - `AGENTS.md` — правила экономии токенов и маршрутизация скиллов (прочитать обязательно).
+- Правила в `AGENTS.md`: перед кодпоиском — Graphify (`graphify query ...`), после правок `graphify update .`; минимальный полный код; скиллы по триггерам (`.opencode/skills/`). Язык общения пользователя — **русский**.
+
+---
+
+## 1. Структура workspace (13 крейтов)
+
+```
+E:\TeaSup\
+├─ Cargo.toml                # workspace: members = ["crates/*"]
+├─ rust-toolchain.toml       # stable, x86_64-pc-windows-msvc
+├─ crates/
+│  ├─ common/                # ошибки, лимиты, ID, загрузка TOML
+│  ├─ crypto/                # Ed25519 identity, self-signed TLS (rcgen), pinning, DPAPI, store
+│  ├─ protocol/              # prost + build.rs (protoc-bin-vendored), Envelope/MediaFrame/IpcFrame/FileFrame, codec, module/action consts
+│  ├─ transport/             # quinn 0.11 + rustls 0.23 (ring), pinning server/client cert, ALPN teasup/1, framing, send/recv media
+│  ├─ ipc/                   # named pipe (tokio), IpcFrame codec, recv_output (медиа до 4 МиБ), SharedRing (file mapping)
+│  ├─ discovery/             # mDNS _teasup._udp.local + UDP broadcast 11300
+│  ├─ capture/               # DXGI Desktop Duplication (DxgiCapturer) + SyntheticCapturer
+│  ├─ video/                 # Encoder/Decoder traits, JpegEncoder/JpegDecoder, FfmpegEncoder (TEASUP_FFMPEG)
+│  ├─ service/               # teasup-service: QUIC server, dispatch, --monitor, Windows Service (feature "service")
+│  ├─ worker/                # teasup-worker: IPC-клиент, ipc.hello, allow-list, capture monitor
+│  ├─ master-core/           # каталог, resolve, WoL, media, Monitor, ping
+│  ├─ master/                # Tauri 2 приложение (main + settings окна)
+│  └─ cli/                   # teasup-cli (ping/keygen/whoami)
+├─ ui/                       # статический фронтенд: index.html + main.js, settings.html + settings.js
+├─ spec/, tasks/             # документация
+└─ target/                   # сборка (в .gitignore)
+```
+
+---
+
+## 2. Что уже работает (проверено)
+
+### 2.1. База (Phase 1, T1–T5) — готово
+- **crypto**: Ed25519, подпись/проверка, fingerprint, self-signed X.509 (rcgen), DPAPI (protect/unprotect), store (`save_seed/load_seed/save_der/load_der/load_or_create_identity`).
+- **protocol**: protobuf-схемы `proto/teasup/v1/{envelope,media,ipc,files}.proto`, `Envelope {protocol_version, request_id, module, action, body: Request|Response|Event, meta}`, `MediaFrame`, `IpcFrame`, `FileFrame`; кадрирование `[u32 BE len][payload]` с лимитами; константы `module::*`/`action::*` для всех модулей (многие — пока только константы).
+- **transport**: QUIC 1 на `quinn` 0.11, TLS 1.3 на `rustls` 0.23 с провайдером **`ring`** (не aws-lc-rs!), mutual pinning (self-signed сертификаты), ALPN `teasup/1`, `connect`, `client_endpoint`, `server_endpoint`, `echo_client/echo_server_stream`, `send_media_once/recv_media_once`.
+- **ipc**: named pipe с фреймингом `IpcFrame`, `pipe_name(sid, nonce)`, `connect_client`, `SharedRing` (Windows file mapping) — пока не используется в медиа-пути (медиа идёт кадрами через pipe).
+
+### 2.2. Service / Worker / Master (Phase 2, T6–T9, T9a, T9b) — готово (с оговорками)
+- **service**: `teasup-service` слушает QUIC (по умолчанию 11100), dispatch `system.ping/info/hello` (ответы pong/info/auth.ok), `serve_connection` (би-стримы с Envelope), **режим `--monitor`** — интерактивный запуск: на каждый capture-запрос поднимает `teasup-worker.exe` в текущей сессии, создаёт named pipe со случайным именем и токеном, проверяет hello и request_id, пересылает MediaFrame в QUIC uni-stream. `--features service` даёт Windows Service entry (`windows-service`: StartPending→Running→Stop, SCM).
+- **worker**: IPC-клиент, `ipc.hello` с session_id+токеном (токен из stdin), `ModuleManager` с allow-list (только сессионные модули: capture, input, clipboard, chat, demo, classroom, desktop, files, windows; host-модули отклоняются с code=-1), обработка `capture.start`/`capture.stop` (DXGI или синтетика, JPEG по умолчанию, FFmpeg H.264 если задан `TEASUP_FFMPEG`), отдельная блокирующая задача захвата/кодирования, очередь IPC ёмкостью 1 кадр.
+- **discovery**: mDNS (`_teasup._udp.local`, TXT id/fp/ver) + UDP broadcast 11300 (`TEASUP?`), объявление содержит поле `address` (заполняется из UDP-источника или mDNS IPv4). **В service discovery-responder пока НЕ встроен** (только библиотека + master browse).
+- **master-core**: `MasterCore` (идентичность мастера, pin сертификата сервиса, пул QUIC-соединений, список агентов), `monitor`/`Monitor` (отдельное соединение, кадры `preview` 480×3, проверка), `ping`, `discover_agents` (реальный адрес, без дублей id, не затирает ручные поля), модули `address` (валидация IPv4/IPv6/имени, без порта/URL; MAC нормализация `02:1A:2B:3C:4D:5E`, отклоняет нулевой/мультикаст/широковещательный), `catalog` (JSON в `%APPDATA%\TeaSup\agent-catalog.json`, атомарная запись через `MoveFileExW`), `resolve` (асинхронное разрешение имени на каждое новое соединение), `wol` (102-байтный magic packet, UDP broadcast:9, список интерфейсов через `if-addrs`).
+- **master (Tauri 2.13, WebView2)**: окно `main` и окно `settings` (отдельное, скрыто до вызова). Команды: `list_agents`, `add_agent`, `remove_agent`, `get_catalog`, `apply_catalog`, `get_settings`, `set_settings`, `list_interfaces`, `wake_agents`, `ping_agent`, `monitor`, `stop_monitor`, `discover`, `master_fingerprint`, `open_settings`. `monitor` — до 13 tickets, отмена через oneshot, Channel бинарных пакетов (8 байт pts_us LE + данные).
+- **ui**: главное окно — карточки ПК с кнопками Ping / Просмотр / Включить (WoL); отдельное окно настроек — вкладки «Компьютеры» (добавить/изменить/удалить, адрес/MAC), «Подключение» (discovery, тайм-аут), «Wake-on-LAN» (интерфейс). Декодирование: JPEG через `createImageBitmap`, H.264 через WebCodecs `VideoDecoder` (Annex B, SPS→avc1, canvas). Текст вставляется через `textContent` (защита от XSS).
+- **Медиа-путь (T10–T12) проверен на одном ПК:** реальный рабочий стол DXGI (1440×900) → worker → IPC → service → QUIC → MasterCore → две карточки WebView2 (одна JPEG, одна H.264), 480×300. Детали и точные команды — в `tasks/OPENCODE_MEDIA_REPORT.md`.
+
+### 2.3. Тесты и текущий статус
+- `cargo test --workspace` — **45 тестов** проходят (несколько интерактивных помечены `#[ignore]`).
+- `cargo fmt --all -- --check` и `cargo clippy --workspace --all-targets` — чисто.
+- `node --check ui/main.js ui/settings.js` — ок.
+- `teasup-master.exe` стартует, окно «TeaSup Master» открывается.
+
+### 2.4. Запуск для ручной проверки (Windows, интерактивный PowerShell)
+```powershell
+cargo build --workspace --locked
+# Служба в интерактивном режиме (обязательно в пользовательской сессии, не Session 0):
+.\target\debug\teasup-service.exe --monitor --listen 127.0.0.1:11100 --keys-dir target/preview-test
+# Мастер (во втором окне, тот же каталог ключей):
+$env:TEASUP_MASTER_KEYS = (Resolve-Path target/preview-test).Path
+.\target\debug\teasup-master.exe
+```
+- H.264 (опционально): `python -m pip install --only-binary=:all: --no-deps --target target/ffmpeg-test imageio-ffmpeg==0.8.2`, затем `$env:TEASUP_FFMPEG = (Resolve-Path 'target/ffmpeg-test/imageio_ffmpeg/binaries/*.exe').Path`. По умолчанию — JPEG.
+- Интерактивные тесты (требуют собранных бинарников в `target/debug`): `cargo test -p teasup-capture desktop_dxgi -- --ignored --nocapture`; `cargo test -p teasup-master-core desktop_monitor_roundtrip -- --ignored --nocapture`; H.264: `$env:TEASUP_TEST_AVC='1'` + `TEASUP_FFMPEG`.
+
+---
+
+## 3. Что осталось сделать (открытые задачи, по приоритету)
+
+> Полные формулировки, acceptance и verify — в `tasks/todo.md`. Ниже — суть и подсказки.
+
+### A. Довести Phase 2/3 до конца (сначала это)
+1. **T6 (служба как Windows Service по-настоящему).** Сейчас SCM-entry есть (`--features service`), но:
+   - в Session 0 worker не запускается (в `--monitor` он стартует в текущей сессии);
+   - нужен **WTS-диспетчер**: перечисление сессий (`WTSEnumerateSessions`), запуск `teasup-worker` на каждую интерактивную сессию (токен winlogon через `WTSQueryUserToken`/`DuplicateTokenEx`/`CreateProcessAsUser`), ACL и проверка PID;
+   - сделать `service` feature включённым по умолчанию или отдельной сборкой; `--service` для SCM.
+2. **Встроить discovery в service** (сейчас responder не запущен): при старте поднимать `start_broadcast_responder` и `mdns::register` с реальными `id/name/port/fingerprint`, взяв порт и fingerprint из конфига/ключа. В master `discover` уже browses.
+3. **T10–T12 (мониторинг):**
+   - 13 ПК одновременно (сейчас 1–2 на одном ПК);
+   - выбор/мультимонитор (сейчас только первый выход первого адаптера);
+   - проверка смены разрешения, `ACCESS_LOST` recovery, secure desktop;
+   - `CONTROL`-профиль (полный размер/высокий fps) — сейчас только `MONITOR` 480×3;
+   - `SharedRing` для медиа (сейчас пайп-кадры до 4 МиБ; ок для 2–5 fps, для CONTROL понадобится кольцо/сжатие);
+   - H.264: сейчас FFmpeg CLI запускается на каждый независимый кадр — для CONTROL нужен долговременный энкодер; HW (NVENC/QSV/AMF) не подтверждён;
+   - бюджет CPU/фактический FPS на 13 ПК не измерялись.
+4. **T13 CONTROL + inject.** Профиль `capture` CONTROL, окно управления на мастере, событие `input.inject` (SendInput, скан-коды, абсолютные координаты мыши, пересчёт из размера кадра в виртуальный экран, мультимонитор). Файлы: новый `crates/modules/mod-input` (или модуль в worker), `master-core`, `ui`.
+5. **T14 input lock.** LL-хуки `WH_KEYBOARD_LL`/`WH_MOUSE_LL` в потоке с message loop; пропуск injected-событий (`LLKHF_INJECTED`/`LLMHF_INJECTED`); `TRANSPARENT` (без окна) и `OPAQUE` (topmost borderless overlay); reconciliation `state.json` — блокировка переживает перезапуск worker; ограничение: secure desktop/Ctrl+Alt+Del не перехватируются без драйвера (задокументировать).
+
+### B. Phase 5 — P1-модули (после A; каждый — отдельный модуль с namespace-командами)
+6. **T15 terminal (SYSTEM)**: ConPTY (`CreatePseudoConsole` + `CreateProcessW` с `PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE`) от токена службы, `open/write/resize/close/exec`, xterm.js в UI, таблица результатов `exec` по 13 ПК, audit, доступ только `privileged`-мастерам.
+7. **T16 net-control**: `INetFwPolicy2` (COM) правило-группа для блокировки; режим `BLACKLIST|WHITELIST` (для доменов и приложений), DNS-прокси `127.0.0.1:53`, блок прямого DNS/DoT, `block_domain/unblock_domain`, `block_app/unblock_app`, состояние в `state.json`.
+8. **T17 traffic**: ETW (`Microsoft-Windows-Kernel-Network`/TCPIP/DNS) + `GetExtendedTcpTable`/`GetExtendedUdpTable` + DNS-кэш, байты; `traffic.watch/snapshot/clear/history`; панель «Трафик» в UI.
+9. **T18 files**: QUIC `files/<transfer_id>` (FileBegin/Chunk/End), service↔worker IPC, ФС-операции в worker, `safeJoin`, SHA-256, политика конфликтов, `open_after`, сбор по маске/рекурсии/исключениям, `locked`/retry, сортировка `<сбор>/<дата>/<ФИО|hostname>/`.
+10. **T19 classroom**: окно «Введите ФИО» (topmost, опц. блокировка ввода), `register_submit`, имя вместо hostname везде; «Поднять руку» (`help_request/help_clear`), бейдж/очередь/звук.
+11. **T20 desktop**: `launch_app` (ShellExecute/токен пользователя, пресеты), `open_url`, `cobrowse_apply` + связка с WHITELIST «только этот домен».
+12. **T21 windows**: `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` (или polling 1–2 с), `foreground_changed`, `get_icon` (PNG, кэш по icon_hash), `list`, `close` (WM_CLOSE), `kill` (TerminateProcess).
+13. **T22 Exhibit + annotations**: `Student→Master(relay)→Students` без перекодирования (`demo.show`, `switch_source`, `pause`), overlay `WS_EX_LAYERED|WS_EX_TRANSPARENT|WS_EX_TOPMOST`, `demo.annotate/clear_annotations`.
+14. **T23 clipboard**: sync текста/PNG (~10 МиБ, seq-дедуп) в `CONTROL`, `set_blocked` (`AddClipboardFormatListener` + `EmptyClipboard`), опц. блок Ctrl+C/V в LL-хуке, `state.json`.
+15. **T24 power-session**: `power.reboot/power_off` (`InitiateSystemShutdownExW`), `power.logoff` (`WTSLogoffSession`), `power.lock_workstation` (`LockWorkStation` в worker).
+16. **T25 layout-groups**: Room Layout (2D drag-drop, snap, zoom, JSON по device_id) + подгруппы ПК (команда применяется к группе).
+
+### C. Phase 6 — P2 (потом)
+`usb` (USBSTOR `Start`=4 watchdog 3 с + eject SetupAPI + медиа), `chat`, базовый Demo `Master→Students`, `recorder` (FFmpeg mux), installer (MSI/WiX/NSIS), подпись, автообновление; «тесты/опросы» — одна строка на далёкое будущее.
+
+---
+
+## 4. Важные технические замечания и подводные камни
+
+### Окружение
+- Windows (win32), PowerShell. `git`, `node` v26, `npm` 12, `cargo`/`rustc` **1.100.1** (`x86_64-pc-windows-msvc`), Python 3.11.
+- **Нет** `protoc`, `cmake`, `cl`, `nmake`, `ffmpeg` в PATH. `protoc` решён через `protoc-bin-vendored`. FFmpeg — только внешним exe через `TEASUP_FFMPEG` (или imageio-ffmpeg в `target/ffmpeg-test`).
+- **rustls работает на `ring`** (в Cargo.toml: `default-features = false, features = ["ring","std","logging"]`; quinn: `features = ["runtime-tokio","rustls-ring","log"]`). Не переключать на `aws-lc-rs` без cmake/nasm.
+- Версии: tokio 1.55, quinn 0.11.12, rustls 0.23.49, rcgen 0.13, prost 0.13, protoc-bin-vendored 3, windows 0.62, ed25519-dalek 2, tauri 2.13 / tauri-build 2.8, mdns-sd 0.23, if-addrs 0.16, jpeg-encoder 0.7, image 0.25.
+- **Tauri:** первый билд ~6 мин; WebView2 159 установлен. Нужны `crates/master/icons/icon.ico` (иначе tauri-build падает) и `capabilities/default.json` (окна `main`, `settings`). `tauri.conf.json` использует `"withGlobalTauri": true` — JS обращается к `window.__TAURI__.core`.
+- **PowerShell:** нет heredoc `<<`; python-скрипты писать во временный файл. В PowerShell-строках осторожно с `\n` (иногда вставляет литерал `\n` в файл). Код-файлы писать в ASCII/UTF-8; русский текст в UI — через `Set-Content -Encoding UTF8` или `textContent`. Вывод консоли PowerShell может показывать кириллицу кракозябрами — это не значит, что файл испорчен (проверять `grep`/`read`).
+- **Graphify:** `graphify-out/graph.json` есть; после правок кода — `graphify update .`; перед поиском — `graphify query`/`path`/`explain` (правила в `AGENTS.md`).
+- **Скиллы** в `.opencode/skills/` (rust-async-patterns, tauri-architecture, write-rust-tests, find-bugs, security-and-hardening и т.д.) — читать по триггерам из `AGENTS.md`. Плагин Ponytail активен (минимальный код).
+- `OmniRoute` — **не трогать** (решение пользователя; шаблон в `omniroute-setup.md`).
+- В workspace глобальные переменные: `TEASUP_MASTER_KEYS` (каталог ключей мастера), `TEASUP_FFMPEG`, `TEASUP_TEST_AVC`.
+
+### Безопасность/долги (важно для продолжения)
+- **Named pipe DACL** — сейчас дефолтная (создатель + SYSTEM/Admins). В `ipc` есть комментарий `shortcut:`. Нужно явное SDDL `SYSTEM + Administrators` + `PIPE_REJECT_REMOTE_CLIENTS` (tokio умеет через `create_with_security_attributes_raw`, но нужен SDDL/SA).
+- **Аутентификация приложения (auth.hello/allow-list мастеров)** — сейчас доверие держится на mutual TLS pinning (сертификат сервиса закреплён в каталоге ключей мастера). `dispatch` для `system.hello` просто отвечает `auth.ok` без проверки allow-list. Нужно: список доверенных pubkey мастеров на агенте (или TOFU) и проверка в `auth.hello`; на мастере — pinning сертификата агента (сейчас пин сертификата сервиса общий из каталога ключей — `service.seed`/`service.crt`), для многопользовательского стенда нужна настройка доверия к каждому агенту.
+- **Discovery**: `discover_agents` в master-core заполняет `AgentEntry` с `id/name/address/port/fingerprint`, но в service responder не запущен; при внедрении — не дублировать id и не затирать ручные поля (логика уже есть в `discover_agents`).
+- **Worker запуск в Session 0**: `--monitor` в интерактивной сессии; для SCM нужно WTS-имя сессии и токен winlogon (см. T6).
+- **Reconciliation `state.json`** — пока не реализован (нигде блокировки не сохраняются между рестартами, т.к. модулей блокировки ещё нет).
+- **`ui` security**: данные агента вставляются через `textContent` (уже сделано). CSP в tauri.conf = null (для dev).
+- **`monitor` max tickets 13**, один активный просмотр на агента (второй capture.start к тому же сервису отклоняется, см. `OPENCODE_MEDIA_REPORT`).
+
+### Код: что где искать
+- Точка входа службы: `crates/service/src/main.rs`; `lib.rs` (`ServiceConfig`, `dispatch`, `serve_connection`, `run`, `run_interactive`); `monitor.rs` (запуск worker, pipe, пересылка MediaFrame); `svc.rs` (Windows Service, feature `service`).
+- Точка входа worker: `crates/worker/src/main.rs`; `lib.rs` (`is_allowed`, `dispatch`, `hello_frame`, `serve_stream`); `monitor.rs` (Options `id|MONITOR|width 64..960|fps 1..5`, DXGI/JPEG, `capture.start/stop`).
+- `crates/video/src/ffmpeg.rs` — поиск `TEASUP_FFMPEG`, перебор `h264_nvenc → h264_qsv → h264_amf → libx264 → libopenh264`.
+- `crates/capture/src/lib.rs` — `DxgiCapturer` (ленивая инициализация, `AcquireNextFrame`/`ReleaseFrame`, `ACCESS_LOST` reset, staging-текстура, пропуск кадров с `LastPresentTime == 0`) и `SyntheticCapturer`.
+- `crates/master-core/src/{lib,address,catalog,resolve,wol}.rs` — см. §2.2. Тесты — `crates/master-core/tests/master.rs`.
+- `crates/master/src/main.rs` — Tauri команды; `ui/settings.{html,js}` — конфигуратор; `ui/{index.html,main.js}` — главное окно.
+- `crates/discovery/src/lib.rs` — broadcast (`TEASUP?` → JSON с `address`) + mDNS.
+- `crates/protocol/src/constants.rs` — все `module::*`/`action::*` (namespace для будущих модулей уже есть).
+
+---
+
+## 5. Проверка и стиль
+
+```powershell
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+node --check ui/main.js; node --check ui/settings.js
+```
+- Новый модуль: константа в `protocol`, реализация в `crates/modules/mod-<name>` (или отдельный крейт), регистрация в `ModuleManager` service/worker, команды в Tauri (`master-core` + `master`), UI.
+- Протестировать: unit на валидацию/логику + интеграционный на localhost (как `service/tests/ping.rs`, `master-core/tests/master.rs`).
+- Интерактивные тесты помечать `#[ignore]` и описывать ручной запуск.
+
+---
+
+## 6. Замечания к документации (что подправить)
+
+- `README.md` в таблице возможностей до сих пор пишет «Конфигуратор — Запланировано» — после T9a/T9b это неверно (каталог/окно настроек уже есть). Обновить строки про конфигуратор и «Мониторинг — частично».
+- В `tasks/todo.md` чекбоксы T6/T10–T12 не отмечены, хотя частично/фактически сделаны (T10–T12 — по отчёту `OPENCODE_MEDIA_REPORT`; T6 — частично: SCM-entry есть, WTS-диспетчера нет). Checkpoint-и Phase 1/2 не отмечены (формально `cargo test/fmt/clippy` зелёные).
+- В рабочей копии есть незакоммиченные изменения T9a/T9b (Cargo.lock, master-core, master, ui, discovery, docs). Рекомендуется закоммитить отдельным коммитом (сообщение в стиле `feat: configurator catalog, address resolution and Wake-on-LAN`).
+
+---
+
+## 7. Предложения по порядку работ (рекомендация)
+
+1. Закоммитить текущее (T9a/T9b) и обновить README/чекбоксы.
+2. Доделать T6: WTS-диспетчер, ACL pipe, auth.hello allow-list. Это фундамент для всех модулей.
+3. Встроить discovery в service (responder + mDNS register) — чтобы 13 ПК находились сами.
+4. Довести 13-ПК мониторинг (T10–T12): мультимонитор, CONTROL-профиль, SharedRing, длительный энкодер; замеры.
+5. T13 (inject) → T14 (lock) — MVP-закрытие (управление + блокировка).
+6. P1-модули по одному (T15→T25), каждый с тестами и UI-панелью; приоритет — terminal, net-control (WHITELIST), traffic, files, classroom.
+7. P2 (usb/chat/demo/recorder/installer).
+
+**Риски:**
+- FFmpeg/аппаратные кодеки в окружении отсутствуют; H.264 проверен только libx264 (imageio-ffmpeg). Не полагаться на HW-путь без реального теста.
+- ETW/`GetExtendedTcpTable` привязка «поток→процесс» неточна для коротких соединений (учитывать в traffic).
+- User-space блокировка не покрывает secure desktop/UAC/Ctrl+Alt+Del — это осознанное ограничение; не пытаться обойти драйвером.
+- WHITELIST/DNS-фильтрация обходится DoH/DoT/прямыми IP — документировать; защита от включения с пустым allow-list обязательна.
+- Tauri-окно `settings` и формы не проверялись кликами (только запуск main и синтаксис JS).
+- Реальный LAN-стенд (13 ПК, WoL-пробуждение, смена IP, подмена ключа) не проверялся.

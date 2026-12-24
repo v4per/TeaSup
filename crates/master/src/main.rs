@@ -2,10 +2,12 @@
 
 use std::sync::Arc;
 
-use tauri::State;
+use tauri::{Manager, State};
 use tokio::sync::Mutex;
 
-use teasup_master_core::{AgentEntry, MasterCore, PingResult};
+use teasup_master_core::{
+    AgentEntry, Catalog, ConnectionSettings, InterfaceInfo, MasterCore, PingResult, WolResult,
+};
 
 struct AppState {
     core: Arc<MasterCore>,
@@ -27,18 +29,53 @@ async fn add_agent(
     port: u16,
     fingerprint: String,
 ) -> Result<(), String> {
-    state
-        .core
-        .upsert_agent(AgentEntry {
-            id,
-            name,
-            address,
-            port,
-            fingerprint,
-            trusted: false,
-        })
-        .await;
-    Ok(())
+    let entry = teasup_master_core::validate_entry(&teasup_master_core::CatalogEntry {
+        id,
+        name,
+        address,
+        mac: None,
+        port,
+        fingerprint,
+        trusted: false,
+    })?;
+    state.core.upsert_agent(AgentEntry::from(entry)).await;
+    state.core.persist_catalog().await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn remove_agent(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.core.remove_agent(&id).await;
+    state.core.persist_catalog().await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_catalog(state: State<'_, AppState>) -> Result<Catalog, String> {
+    Ok(state.core.catalog().await)
+}
+
+#[tauri::command]
+async fn apply_catalog(state: State<'_, AppState>, catalog: Catalog) -> Result<(), String> {
+    state.core.apply_catalog(catalog).await
+}
+
+#[tauri::command]
+async fn get_settings(state: State<'_, AppState>) -> Result<ConnectionSettings, String> {
+    Ok(state.core.settings().await)
+}
+
+#[tauri::command]
+async fn set_settings(state: State<'_, AppState>, settings: ConnectionSettings) -> Result<(), String> {
+    state.core.set_settings(settings).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn list_interfaces() -> Vec<InterfaceInfo> {
+    teasup_master_core::list_interfaces()
+}
+
+#[tauri::command]
+async fn wake_agents(state: State<'_, AppState>, ids: Vec<String>) -> Result<Vec<WolResult>, String> {
+    Ok(state.core.wake_group(&ids).await)
 }
 
 #[tauri::command]
@@ -46,10 +83,17 @@ async fn ping_agent(
     state: State<'_, AppState>,
     id: String,
     address: String,
-    port: u16,
+    port: Option<u16>,
 ) -> Result<PingResult, String> {
     let core = state.core.clone();
-    let addr = teasup_master_core::parse_addr(&address, port).ok_or("invalid address")?;
+    let port = port.unwrap_or(teasup_master_core::default_port());
+    let addr = if let Some(a) = teasup_master_core::parse_addr(&address, port) {
+        a
+    } else {
+        teasup_master_core::resolve_endpoint(&address, port)
+            .await
+            .map_err(|e| e.to_string())?
+    };
     core.ping(&id, addr).await.map_err(|e| e.to_string())
 }
 
@@ -62,8 +106,17 @@ async fn discover(state: State<'_, AppState>, timeout_ms: Option<u64>) -> Result
 
 #[tauri::command]
 fn master_fingerprint(state: State<'_, AppState>) -> String {
-    // The master identity is immutable; read it without async.
     state.fingerprint.clone()
+}
+
+#[tauri::command]
+fn open_settings(app: tauri::AppHandle) -> Result<(), String> {
+    let win = app
+        .get_webview_window("settings")
+        .ok_or("settings window missing")?;
+    win.show().map_err(|e| e.to_string())?;
+    let _ = win.set_focus();
+    Ok(())
 }
 
 #[tauri::command]
@@ -81,14 +134,14 @@ async fn monitor(
     ticket: String,
     frames: tauri::ipc::Channel<tauri::ipc::Response>,
 ) -> Result<(), String> {
-    let agent = state
-        .core
-        .list_agents()
-        .await
-        .into_iter()
-        .find(|a| a.id == id)
-        .ok_or("unknown agent")?;
-    let addr = teasup_master_core::parse_addr(&agent.address, agent.port).ok_or("invalid address")?;
+    let agent = state.core.get_agent(&id).await.ok_or("unknown agent")?;
+    let addr = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        MasterCore::resolve_agent(&agent),
+    )
+    .await
+    .map_err(|_| "resolve timeout")?
+    .map_err(|e| e.to_string())?;
     let (tx, rx) = tokio::sync::oneshot::channel();
     {
         let mut map = state.previews.lock().await;
@@ -140,9 +193,17 @@ fn main() {
             stop_monitor,
             list_agents,
             add_agent,
+            remove_agent,
+            get_catalog,
+            apply_catalog,
+            get_settings,
+            set_settings,
+            list_interfaces,
+            wake_agents,
             ping_agent,
             discover,
-            master_fingerprint
+            master_fingerprint,
+            open_settings
         ])
         .run(tauri::generate_context!())
         .expect("error while running TeaSup Master");

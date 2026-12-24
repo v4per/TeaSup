@@ -15,6 +15,9 @@ pub struct AgentAnnouncement {
     pub port: u16,
     pub fingerprint: String,
     pub version: String,
+    /// Advertised/observed IPv4 or IPv6 address (filled by the receiver).
+    #[serde(default)]
+    pub address: String,
 }
 
 impl AgentAnnouncement {
@@ -62,8 +65,11 @@ pub fn discover_broadcast(timeout: std::time::Duration) -> Vec<AgentAnnouncement
     let mut out = Vec::new();
     let mut buf = [0u8; 2048];
     while std::time::Instant::now() < deadline {
-        if let Ok((n, _)) = sock.recv_from(&mut buf) {
-            if let Some(a) = AgentAnnouncement::from_json(&String::from_utf8_lossy(&buf[..n])) {
+        if let Ok((n, src)) = sock.recv_from(&mut buf) {
+            if let Some(mut a) = AgentAnnouncement::from_json(&String::from_utf8_lossy(&buf[..n])) {
+                if a.address.is_empty() {
+                    a.address = src.ip().to_string();
+                }
                 if !out.contains(&a) {
                     out.push(a);
                 }
@@ -123,12 +129,19 @@ pub mod mdns {
                         .unwrap_or_default()
                         .to_string();
                     let port = resolved.get_port();
+                    let address = resolved
+                        .get_addresses_v4()
+                        .into_iter()
+                        .next()
+                        .map(|a| a.to_string())
+                        .unwrap_or_default();
                     let ann = AgentAnnouncement {
                         id,
                         name: resolved.get_hostname().trim_end_matches('.').to_string(),
                         port,
                         fingerprint: fp,
                         version: ver,
+                        address,
                     };
                     if !out.contains(&ann) {
                         out.push(ann);
