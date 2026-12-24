@@ -1,0 +1,49 @@
+# Build outputs
+/target/
+**/target/
+node_modules/
+dist/
+*.exe
+*.dll
+*.pdb
+*.msi
+*.msix
+
+# Local identities, credentials and runtime data
+/dev-keys-shared/
+**/keys/
+*.key
+*.pem
+*.pfx
+*.p12
+*.der
+.env
+.env.*
+!.env.example
+*.log
+/state.json
+
+# Local agent configuration and tooling
+/.opencode/
+/.agents/
+/.codex/
+/ce/
+/MEMORY.md
+/omniroute-setup.md
+
+# Separate upstream reference checkout (not TeaSup sources)
+/veyon/
+
+# Keep the project graph; omit machine-local cache and metadata
+/graphify-out/*
+!/graphify-out/graph.json
+!/graphify-out/GRAPH_REPORT.md
+!/graphify-out/wiki/
+
+# Editor and OS files
+.idea/
+.vscode/
+Thumbs.db
+Desktop.ini
+*.tmp
+*.bak

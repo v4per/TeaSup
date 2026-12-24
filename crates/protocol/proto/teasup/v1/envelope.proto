@@ -1,0 +1,20 @@
+syntax = "proto3";
+package teasup.v1;
+
+// Single unit of control traffic between master <-> service and service <-> worker.
+message Envelope {
+  uint32 protocol_version = 1;
+  string request_id = 2;
+  string module = 3;
+  string action = 4;
+  oneof body {
+    Request request = 5;
+    Response response = 6;
+    Event event = 7;
+  }
+  map<string, string> meta = 8;
+}
+
+message Request { bytes payload = 1; }
+message Response { int32 code = 1; string message = 2; bytes payload = 3; }
+message Event { uint64 seq = 1; bytes payload = 2; }

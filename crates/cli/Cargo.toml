@@ -1,0 +1,18 @@
+[package]
+name = "teasup-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "teasup-cli"
+path = "src/main.rs"
+
+[dependencies]
+teasup-common.workspace = true
+teasup-crypto.workspace = true
+teasup-protocol.workspace = true
+teasup-transport.workspace = true
+tokio.workspace = true
+quinn.workspace = true
+prost.workspace = true
+anyhow = "1"

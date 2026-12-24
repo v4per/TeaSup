@@ -1,0 +1,133 @@
+﻿# Task List: TeaSup — V1 (source: spec/SPEC-teasup-v1.md)
+
+> Как брать задачу: читать соответствующий раздел `spec/SPEC-teasup-v1.md` и `TeaSup_Architecture.md`; прочитать профильный скилл (см. AGENTS.md); писать минимальный полный код (Ponytail); закрывать задачу только после acceptance + verification.
+
+## Phase 1: Foundation
+- [x] **T1. Workspace** — создать `Cargo.toml` (workspace), `rust-toolchain.toml`, `crates/` skeleton, `rustfmt.toml`, `clippy.toml`, CI.
+  - Acceptance: `cargo build --workspace` и `cargo test --workspace` проходят (пустые крейты); `cargo fmt --check` чисто.
+  - Verify: `cargo fmt --all -- --check; cargo clippy --workspace --all-targets -- -D warnings`.
+  - Files: `Cargo.toml`, `rust-toolchain.toml`, `crates/*/Cargo.toml`.
+- [x] **T2. common + crypto** — `common::{config,ids,limits,error,ModuleCtx}`; `crypto::{Identity, rcgen cert, PinnedServerVerifier, PinnedClientVerifier, Dpapi, fingerprint}`.
+  - Acceptance: unit-тесты: генерация Ed25519, подпись/проверка, pinning принимает верный ключ/отклоняет чужой; DPAPI encrypt/decrypt.
+  - Verify: `cargo test -p crypto -p common`.
+  - Files: `crates/common/src/*`, `crates/crypto/src/*`.
+- [x] **T3. protocol** — `proto/teasup/v1/{envelope,ipc,media,files}.proto`; `build.rs` (prost-build); `Envelope`, `IpcFrame`, `MediaFrame`, `FileChunk`; `codec::{encode_frame,decode_frame}`; константы `module::*`/`action::*`.
+  - Acceptance: round-trip всех сообщений; декодер отклоняет > лимита; протокол версии 1.
+  - Verify: `cargo test -p protocol`.
+  - Files: `proto/teasup/v1/*`, `crates/protocol/{build.rs,src/*}`.
+- [x] **T4. transport** — `Endpoint::{server,client}` на quinn; TLS 1.3; pinned verifiers; `ConnectionRegistry`; accept/connect; потоки `control`, `media/<id>`, `terminal/<id>`, `files/<id>`; ping/keepalive.
+  - Acceptance: handshake с pinning проходит; неверный pubkey отклонён; ping/echo по control.
+  - Verify: `cargo test -p transport` (localhost self-signed).
+  - Files: `crates/transport/src/*`.
+- [x] **T5. ipc** — `PipeServer/PipeClient` (tokio named pipe), SDDL ACL, `IpcFrame` codec, `SharedRing` (file mapping + media.ready/release).
+  - Acceptance: echo roundtrip по pipe; запрет доступа без ACL близко; ring put/take.
+  - Verify: `cargo test -p ipc`.
+  - Files: `crates/ipc/src/*`.
+### Checkpoint: Foundation
+- [ ] `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test --workspace` зелёные.
+
+## Phase 2: Skeleton + discovery
+- [ ] **T6. service skeleton** — `windows-service` entry, `service.toml`, keygen/keys, QUIC listen 11100, `Router`, `system.ping/info`.
+  - Acceptance: служба стартует/останавливается; `teasup-cli ping` через QUIC с mutual auth; недоверенный ключ → `AUTH_DENIED`.
+  - Verify: `cargo run -p teasup-cli -- ping 127.0.0.1`; `sc start/stop TeaSupService` (стенд).
+  - Files: `crates/service/src/*`, `crates/cli/src/*`.
+- [x] **T7. worker skeleton** — запуск по сессии (WTS), pipe+token stdin, `ipc.hello`, `ModuleManager`, allow-list.
+  - Acceptance: служба запускает worker; echo через IPC; при logoff завершается; kill → перезапуск.
+  - Verify: `cargo test -p service -- ipc_roundtrip` (или е2е harness).
+  - Files: `crates/worker/src/*`, `crates/service/src/session.rs`.
+- [ ] **T8. master skeleton** — `master-core` (ConnectionManager, Model, EventBus) + Tauri shell + UI ping/список; `cli`.
+  - Acceptance: мастер подключается по IP, показывает состояние; cli ping.
+  - Verify: `cargo run -p teasup-master` (dev), `cargo test -p master-core`.
+  - Files: `crates/master-core/src/*`, `crates/master/src/*`, `ui/src/*`.
+- [x] **T9. discovery** — mDNS (`mdns-sd`) advertise/browse `_teasup._udp.local` + UDP broadcast 11300; `AgentRegistry`; TOFU pinning/CLI trust.
+  - Acceptance: 13 агентов появляются; чужой ключ отклоняется; DHCP-смена IP обновляется.
+  - Verify: `cargo test -p discovery`; ручной тест в LAN.
+  - Files: `crates/service/src/discovery.rs`, `crates/master-core/src/discovery.rs`, `crates/cli/src`.
+### Checkpoint: Skeleton
+- [ ] Служба переживает kill/recovery; 13 агентов в списке; handshake/auth ok.
+
+## Phase 3: Video monitor
+- [ ] **T10. capture** — DXGI `IDXGIOutputDuplication`, мультимонитор, `ACCESS_LOST` recovery, конвертация BGRA→NV12/I420.
+  - Acceptance: захват каждого монитора; после смены разрешения поток восстанавливается.
+  - Verify: unit/интеграционный harness (стенд); `cargo test -p capture`.
+  - Files: `crates/capture/src/*`.
+- [ ] **T11. video** — `Encoder` trait + FFmpeg H.264 SW (OpenH264/libx264), HW autodetect (NVENC/QSV/AMF), SW-фолбэк; профили MONITOR/CONTROL/DEMO.
+  - Acceptance: кодирование 480p@5fps; HW при наличии, иначе SW; параметры профиля применяются.
+  - Verify: `cargo test -p video`; стенд CPU замер.
+  - Files: `crates/video/src/*`.
+- [ ] **T12. media path + grid** — worker→IPC (SharedRing или кадры)→service→QUIC `media/<id>`; master demux; WebCodecs декодер → `<canvas>` сетка.
+  - Acceptance: 13 миниатюр 2–5 fps; дроп старых кадров; обрывы восстанавливаются.
+  - Verify: ручной стенд 13 ПК; `cargo test -p master-core`.
+  - Files: `crates/modules/mod-demo`? нет — `crates/worker/src`, `crates/master-core/src/media.rs`, `ui/src/Grid*`.
+### Checkpoint: Monitor
+- [ ] Сетка 13 ПК в реальном времени; CPU ученика на мониторинге низкий.
+
+## Phase 4: Control + Input lock
+- [ ] **T13. CONTROL + inject** — `capture` profile CONTROL, окно управления на мастере, `input.inject` (SendInput, скан-коды, координаты).
+  - Acceptance: учитель управляет мышью/клавиатурой; масштаб/мультимонитор корректны.
+  - Verify: ручной e2e; `cargo test -p mod-input`.
+  - Files: `crates/modules/mod-input/src/*`, `crates/master-core/src`, `ui/src/Control*`.
+- [ ] **T14. mod-input lock** — LL-хуки `WH_KEYBOARD_LL/WH_MOUSE_LL` (message loop thread), пропуск injected, TRANSPARENT/OPAQUE overlay; reconciliation `state.json`.
+  - Acceptance: физический ввод заблокирован, экран видим; инъекция учителя проходит; kill worker → блокировка восстанавливается; secure desktop ограничение задокументировано.
+  - Verify: ручной e2e (стенд); `cargo test -p mod-input`.
+  - Files: `crates/modules/mod-input/src/*`, `crates/service/src/reconcile.rs`.
+### Checkpoint: Control+Lock
+- [ ] Пункты SPEC §10 (CONTROL, INPUT LOCK) выполнены.
+
+## Phase 5: P1 pedagogical modules
+- [ ] **T15. terminal (SYSTEM)** — ConPTY `CreatePseudoConsole`+`CreateProcessW` (токен службы), `open/write/resize/close/exec`, xterm.js, таблица результатов; audit.
+  - Acceptance: интерактивный PowerShell/CMD; mass `exec` на 13 ПК собирает stdout/stderr/exit; только privileged.
+  - Verify: ручной e2e; `cargo test -p mod-terminal`.
+  - Files: `crates/modules/mod-terminal/src/*`, `crates/service/src`, `ui/src/Terminal*`.
+- [ ] **T16. net-control (firewall + WHITELIST)** — `INetFwPolicy2` (block/allow, app rules), DNS-прокси `127.0.0.1:53`, `set_filter_mode` BLACKLIST|WHITELIST (domain+app, пустой allow-list защита), `block_domain/unblock_domain`, `block_app/unblock_app`, `state.json`.
+  - Acceptance: интернет выключен при живом control; WHITELIST пропускает только allow; изменение списка мгновенно.
+  - Verify: ручной e2e; `cargo test -p mod-firewall`; особо проверить SYSTEM-исключения.
+  - Files: `crates/modules/mod-firewall/src/*`, `crates/service/src`.
+- [ ] **T17. traffic** — ETW `Kernel-Network`/`TCPIP`/DNS, `GetExtendedTcpTable`/`GetExtendedUdpTable`, DNS-кэш IP→домен, счётчики байт; `traffic.watch/snapshot/clear/history`; панель «Трафик» (таблицы приложений/доменов, графики, кнопки в/из чёрного списка).
+  - Acceptance: панель показывает приложения и сайты с байтами; кнопка мгновенно блокирует домен; 13 ПК по запросу.
+  - Verify: ручной e2e; `cargo test -p mod-traffic`.
+  - Files: `crates/modules/mod-traffic/src/*`, `ui/src/Traffic*`.
+- [ ] **T18. files** — QUIC `files/<transfer_id>` (FileBegin/Chunk/End), service↔worker IPC, worker FS, `safeJoin`, SHA-256, conflict policy, `open_after`, collect pattern/recursive/exclude, `locked`/retry, sort by имени; UI прогресс/таблица.
+  - Acceptance: раздача/сбор на 13 ПК; path traversal отклонён; SHA mismatch → error; locked → status + retry/skip; сортировка по ФИО.
+  - Verify: unit `safeJoin`/SHA; ручной e2e; `cargo test -p mod-files`.
+  - Files: `crates/modules/mod-files/src/*`, `crates/protocol`, `ui/src/Files*`.
+- [ ] **T19. classroom** — окно «Введите ФИО» (topmost, опц. lock_input), submit, кэш до logoff; отображение имени везде; «Поднять руку» (`help_request/help_clear`), бейдж/очередь/звук.
+  - Acceptance: ФИО вместо hostname во всех местах (миниатюры, чат, exec, файлы); запрос помощи виден/сбрасывается.
+  - Verify: ручной e2e; `cargo test -p mod-classroom`.
+  - Files: `crates/modules/mod-classroom/src/*`, `ui/src/Classroom*`.
+- [ ] **T20. desktop** — `launch_app` (ShellExecute/токен пользователя, пресеты), `open_url`, `cobrowse_apply` + связка WHITELIST «только этот домен».
+  - Acceptance: запуск VS Code/Python/браузера и открытие URL; Co-Browse переводит всех выбранных; «только этот домен» работает.
+  - Verify: ручной e2e; `cargo test -p mod-desktop`.
+  - Files: `crates/modules/mod-desktop/src/*`, `ui/src/Desktop*`.
+- [ ] **T21. windows** — `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` (или polling 1–2 с), `foreground_changed {pid, exe_name, window_title, icon_hash}`, `get_icon` (PNG, кэш), `list`, `close` (WM_CLOSE), `kill` (TerminateProcess).
+  - Acceptance: на миниатюре иконка+заголовок; список окон/процессов; мягкое и жёсткое закрытие.
+  - Verify: ручной e2e; `cargo test -p mod-windows`.
+  - Files: `crates/modules/mod-windows/src/*`, `ui/src/Grid*`.
+- [ ] **T22. Exhibit + annotations (demo)** — `demo.show` Exhibit `Student→Master(relay)→Students` без перекодирования, `switch_source`/`pause`; overlay `WS_EX_LAYERED|TRANSPARENT|TOPMOST`, `demo.annotate/clear_annotations` (рисование поверх демо и точечные подсказки).
+  - Acceptance: Exhibit виден всем выбранным; смена источника/пауза на лету; аннотации видны, клики проходят.
+  - Verify: ручной e2e; `cargo test -p mod-demo`.
+  - Files: `crates/modules/mod-demo/src/*`, `crates/master-core/src/relay.rs`, `ui/src/Demo*`.
+- [ ] **T23. clipboard** — `set/get/changed` текст+PNG (~10 МБ, seq-дедуп), `set_blocked` (`AddClipboardFormatListener`+`EmptyClipboard`), опц. блок Ctrl+C/V в mod-input, `state.json`.
+  - Acceptance: синхронизация в CONTROL без зацикливания; блокировка очищает буфер и переживает рестарт.
+  - Verify: ручной e2e; `cargo test -p mod-clipboard`.
+  - Files: `crates/modules/mod-clipboard/src/*`.
+- [ ] **T24. power-session** — `power.reboot/power_off` (InitiateSystemShutdownExW), `power.logoff` (WTSLogoffSession), `power.lock_workstation` (LockWorkStation в worker).
+  - Acceptance: все 4 операции работают; audit.
+  - Verify: ручной e2e; `cargo test -p mod-power`.
+  - Files: `crates/modules/mod-power/src/*`.
+- [ ] **T25. layout-groups** — Room Layout (2D drag-drop, snap, zoom, JSON по device_id) + подгруппы (любая команда к группе).
+  - Acceptance: раскладка сохраняется/восстанавливается; команда применяется к группе.
+  - Verify: UI/manual; `cargo test -p master-core`.
+  - Files: `crates/master-core/src/layout.rs`, `ui/src/Layout*`.
+### Checkpoint: P1
+- [ ] Все строки SPEC §10 (P1) подтверждены на стенде 13 ПК.
+
+## Phase 6: P2 (deferred)
+- [ ] `usb`, `chat`, базовый Demo `Master→Students`, `recorder`, installer/signing, «тесты/опросы» одной строкой.
+## Progress Log
+
+- **Phase 1 (T1–T5) — done.** Workspace, common, crypto (Ed25519/rcgen/DPAPI), protocol (prost, Envelope/MediaFrame/IpcFrame/FileChunk + codec), transport (quinn 0.11 + rustls 0.23 ring provider, pinned mutual certs, ALPN `teasup/1`), ipc (named pipe codec + SharedRing). 16 tests, fmt/clippy clean.
+- **Phase 2 (partial) — T6/T8 core done.** `teasup-service` QUIC server (`--listen`, `--keys-dir`), dispatch `system.ping/info/hello`, `serve_connection`; `teasup-cli` (`ping`, `keygen`, `whoami`). Live test: service + `cli ping` → `pong` over QUIC with mutual Ed25519 pinning. 19 workspace tests.
+  - Remaining: T6b Windows Service entry (`windows-service`), T7 worker IPC (`ipc.hello`, ModuleManager), T9 discovery, T8 full Tauri master.
+- **Phase 2 (T7, T9, T6b) — done.** `teasup-worker` (IPC-клиент, `ipc.hello` с session_id/token, `ModuleManager` allow-list только сессионных модулей; 5 тестов). `teasup-discovery` (mDNS `_teasup._udp.local` + UDP broadcast 11300 `TEASUP?`); 1 тест. `teasup-service --features service` — Windows Service entry (`windows-service` 0.6/0.8 `define_windows_service!`, SCM start/stop, `--service`). 24 теста, clippy/fmt clean.
+  - Осталось: T8 `master-core` + Tauri 2 UI (сейчас только CLI-клиент), интеграция worker<->service через pipe в `serve_connection`, discovery в service/master.

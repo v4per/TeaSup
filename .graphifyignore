@@ -1,0 +1,8 @@
+﻿veyon/3rdparty/
+veyon/.git/
+veyon/translations/
+veyon/tests/
+target/
+node_modules/
+*.exe
+*.qm

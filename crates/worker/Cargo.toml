@@ -1,0 +1,16 @@
+[package]
+name = "teasup-worker"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "teasup-worker"
+path = "src/main.rs"
+
+[dependencies]
+teasup-common.workspace = true
+teasup-protocol.workspace = true
+teasup-ipc.workspace = true
+tokio.workspace = true
+prost.workspace = true
+anyhow = "1"

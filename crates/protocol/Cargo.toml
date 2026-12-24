@@ -1,0 +1,17 @@
+[package]
+name = "teasup-protocol"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+prost.workspace = true
+tokio.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+teasup-common.workspace = true
+
+[build-dependencies]
+prost-build.workspace = true
+protoc-bin-vendored.workspace = true
+
+

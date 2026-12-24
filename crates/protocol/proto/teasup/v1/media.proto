@@ -1,0 +1,12 @@
+syntax = "proto3";
+package teasup.v1;
+
+// One encoded video packet on a media stream.
+message MediaFrame {
+  string stream_id = 1;
+  bytes data = 2;
+  bool keyframe = 3;
+  int64 pts_us = 4;
+  uint32 width = 5;
+  uint32 height = 6;
+}

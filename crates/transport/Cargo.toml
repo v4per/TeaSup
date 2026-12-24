@@ -1,0 +1,18 @@
+[package]
+name = "teasup-transport"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+teasup-common.workspace = true
+teasup-protocol.workspace = true
+teasup-crypto.workspace = true
+tokio.workspace = true
+quinn.workspace = true
+rustls.workspace = true
+bytes.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true }

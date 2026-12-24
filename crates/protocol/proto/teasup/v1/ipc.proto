@@ -1,0 +1,14 @@
+syntax = "proto3";
+package teasup.v1;
+
+import "teasup/v1/envelope.proto";
+import "teasup/v1/media.proto";
+
+// Frame exchanged over the service <-> worker named pipe.
+message IpcFrame {
+  uint64 seq = 1;
+  oneof body {
+    Envelope envelope = 2;
+    MediaFrame media = 3;
+  }
+}

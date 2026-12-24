@@ -1,0 +1,26 @@
+syntax = "proto3";
+package teasup.v1;
+
+// Framing for the dedicated files/<transfer_id> QUIC stream.
+message FileFrame {
+  oneof kind {
+    FileBegin begin = 1;
+    FileChunk chunk = 2;
+    FileEnd end = 3;
+  }
+}
+
+message FileBegin {
+  string transfer_id = 1;
+  string relative_path = 2;
+  uint64 size = 3;
+}
+
+message FileChunk {
+  bytes data = 1;
+  uint64 offset = 2;
+}
+
+message FileEnd {
+  string sha256 = 1;
+}

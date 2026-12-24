@@ -1,0 +1,55 @@
+//! TeaSup wire protocol: protobuf messages, framing codec and module/action constants.
+
+pub mod codec;
+pub mod constants;
+
+/// Generated prost types for `teasup.v1`.
+pub mod pb {
+    include!(concat!(env!("OUT_DIR"), "/teasup.v1.rs"));
+}
+
+pub use codec::{decode_frame, encode_frame, read_frame, write_frame, FrameError};
+pub use constants::{action, module, Action, Module, ProtocolError};
+pub use pb::{
+    Envelope, Event, FileBegin, FileChunk, FileEnd, FileFrame, IpcFrame, MediaFrame, Request, Response,
+};
+
+/// Build a request envelope.
+pub fn request(module: &str, action: &str, payload: Vec<u8>) -> Envelope {
+    Envelope {
+        protocol_version: teasup_common::limits::PROTOCOL_VERSION,
+        request_id: teasup_common::RequestId::new().to_string(),
+        module: module.to_string(),
+        action: action.to_string(),
+        body: Some(pb::envelope::Body::Request(Request { payload })),
+        meta: Default::default(),
+    }
+}
+
+/// Build a response envelope correlated with `request_id`.
+pub fn response(request_id: &str, code: i32, message: &str, payload: Vec<u8>) -> Envelope {
+    Envelope {
+        protocol_version: teasup_common::limits::PROTOCOL_VERSION,
+        request_id: request_id.to_string(),
+        module: String::new(),
+        action: String::new(),
+        body: Some(pb::envelope::Body::Response(Response {
+            code,
+            message: message.to_string(),
+            payload,
+        })),
+        meta: Default::default(),
+    }
+}
+
+/// Build an event envelope.
+pub fn event(module: &str, action: &str, seq: u64, payload: Vec<u8>) -> Envelope {
+    Envelope {
+        protocol_version: teasup_common::limits::PROTOCOL_VERSION,
+        request_id: String::new(),
+        module: module.to_string(),
+        action: action.to_string(),
+        body: Some(pb::envelope::Body::Event(Event { seq, payload })),
+        meta: Default::default(),
+    }
+}
