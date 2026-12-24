@@ -3895,6 +3895,7 @@ name = "teasup-master"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "quinn",
  "serde",
  "serde_json",
  "tauri",
@@ -3999,6 +4000,7 @@ dependencies = [
  "teasup-protocol",
  "teasup-video",
  "tokio",
+ "windows",
 ]
 
 [[package]]

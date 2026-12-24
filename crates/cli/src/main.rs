@@ -11,7 +11,7 @@ use teasup_transport::{client_endpoint, connect, framing};
 
 fn usage() {
     eprintln!(
-        "usage:\n  teasup-cli keygen <name> --dir <dir>        generate identity+self-signed cert\n  teasup-cli whoami <name> --dir <dir>        print identity fingerprint\n  teasup-cli ping <addr> --keys-dir <dir> [--service <name>] [--master <name>]\n  teasup-cli monitors <addr> --keys-dir <dir>  list agent monitors (index|width|height|x|y|primary|name)\n  teasup-cli preview <addr> --keys-dir <dir> [--monitor N] [--width 480] [--fps 3] [--frames 3]\n"
+        "usage:\n  teasup-cli keygen <name> --dir <dir>        generate identity+self-signed cert\n  teasup-cli whoami <name> --dir <dir>        print identity fingerprint\n  teasup-cli ping <addr> --keys-dir <dir> [--service <name>] [--master <name>]\n  teasup-cli monitors <addr> --keys-dir <dir>  list agent monitors (index|width|height|x|y|primary|name)\n  teasup-cli preview <addr> --keys-dir <dir> [--mode MONITOR|CONTROL] [--monitor N] [--width 480] [--fps 3] [--frames 3]\n"
     );
 }
 
@@ -63,11 +63,12 @@ async fn main() -> anyhow::Result<()> {
         }
         "preview" => {
             let (_ep, conn) = connect_agent(&args).await?;
+            let mode = flag_string(&args, "--mode").unwrap_or_else(|| "MONITOR".into());
             let monitor = flag_num(&args, "--monitor")?.unwrap_or(0u32);
             let width = flag_num(&args, "--width")?.unwrap_or(480u32);
             let fps = flag_num(&args, "--fps")?.unwrap_or(3u32);
             let frames = flag_num(&args, "--frames")?.unwrap_or(3u32);
-            let payload = format!("preview|MONITOR|{width}|{fps}|{monitor}").into_bytes();
+            let payload = format!("preview|{mode}|{width}|{fps}|{monitor}").into_bytes();
             let resp = request(
                 &conn,
                 teasup_protocol::request(module::CAPTURE, action::START, payload),

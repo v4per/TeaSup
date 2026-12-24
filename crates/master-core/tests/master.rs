@@ -12,6 +12,58 @@ fn parse_addr_works() {
     assert!(parse_addr("not-an-addr", 1).is_none());
 }
 
+#[test]
+fn control_input_proto_and_json_roundtrip() {
+    use prost::Message;
+    use teasup_master_core::ControlInput;
+    use teasup_protocol::pb::input_event::Event;
+    let cases = [
+        (
+            ControlInput::MouseMove { x: 1000, y: 2000 },
+            r#"{"kind":"mouse_move","x":1000,"y":2000}"#,
+        ),
+        (
+            ControlInput::MouseButton {
+                button: 1,
+                down: true,
+            },
+            r#"{"kind":"mouse_button","button":1,"down":true}"#,
+        ),
+        (
+            ControlInput::Wheel { delta: -120 },
+            r#"{"kind":"wheel","delta":-120}"#,
+        ),
+        (
+            ControlInput::Key {
+                scancode: 0x1E,
+                extended: false,
+                down: true,
+            },
+            r#"{"kind":"key","scancode":30,"extended":false,"down":true}"#,
+        ),
+    ];
+    for (ev, json) in cases {
+        assert_eq!(serde_json::to_string(&ev).unwrap(), json);
+        let back: ControlInput = serde_json::from_str(json).unwrap();
+        assert_eq!(back, ev);
+        let bytes = ev.to_proto().encode_to_vec();
+        assert!(teasup_protocol::InputEvent::decode(bytes.as_slice())
+            .unwrap()
+            .event
+            .is_some());
+    }
+    let key = ControlInput::Key {
+        scancode: 0x1E,
+        extended: false,
+        down: true,
+    };
+    let decoded = teasup_protocol::InputEvent::decode(key.to_proto().encode_to_vec().as_slice())
+        .unwrap()
+        .event
+        .unwrap();
+    assert!(matches!(decoded, Event::Key(k) if k.scancode == 0x1E && k.down && !k.extended));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn master_ping_roundtrip() {
     let dir = std::env::temp_dir().join(format!("teasup-master-test-{}", std::process::id()));
@@ -138,6 +190,50 @@ async fn desktop_monitor_roundtrip() {
         tokio::time::sleep(Duration::from_millis(500)).await;
         let restarted = core.monitor(addr).await.unwrap();
         assert_eq!(restarted.next_frame().await.unwrap().width, 480);
+    })
+    .await
+    .unwrap();
+    service.kill().await.unwrap();
+    for file in ["master.seed", "service.seed"] {
+        std::fs::remove_file(dir.join(file)).unwrap();
+    }
+    std::fs::remove_dir(dir).unwrap();
+}
+
+#[tokio::test]
+#[ignore = "interactive Windows desktop; build workspace first"]
+async fn desktop_control_roundtrip() {
+    use std::time::Duration;
+    let dir = std::env::temp_dir().join(format!("teasup-control-test-{}", std::process::id()));
+    let core = MasterCore::new(&dir).unwrap();
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let addr = socket.local_addr().unwrap();
+    drop(socket);
+    let exe = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/teasup-service.exe");
+    let mut service = tokio::process::Command::new(exe)
+        .args(["--monitor", "--listen", &addr.to_string(), "--keys-dir"])
+        .arg(&dir)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(25), async {
+        let ctl = core.control(addr).await.unwrap();
+        let f = ctl.next_frame().await.unwrap();
+        assert_eq!(f.stream_id, "control");
+        assert!(f.data.starts_with(&[255, 216]) && f.data.ends_with(&[255, 217]));
+        assert!(f.width > 480 && f.width <= 1280, "{}", f.width);
+        // Invalid button is rejected by the worker after travelling
+        // service -> pipe -> worker, without injecting any real input.
+        let err = ctl
+            .input(teasup_master_core::ControlInput::MouseButton {
+                button: 9,
+                down: true,
+            })
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("unknown mouse button"), "{err}");
+        println!("control {}x{}, {} bytes", f.width, f.height, f.data.len());
+        drop(ctl);
     })
     .await
     .unwrap();

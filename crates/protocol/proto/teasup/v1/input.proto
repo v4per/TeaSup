@@ -1,0 +1,35 @@
+syntax = "proto3";
+package teasup.v1;
+
+// One remote-control input event sent in the payload of `input.inject`.
+message InputEvent {
+  oneof event {
+    MouseMove mouse_move = 1;
+    MouseButton mouse_button = 2;
+    Wheel wheel = 3;
+    Key key = 4;
+  }
+}
+
+// Normalized absolute pointer position: 0..65535 across the captured frame.
+message MouseMove {
+  uint32 x = 1;
+  uint32 y = 2;
+}
+
+// button: 1 = left, 2 = right, 3 = middle.
+message MouseButton {
+  uint32 button = 1;
+  bool down = 2;
+}
+
+message Wheel {
+  int32 delta = 1;
+}
+
+// Hardware (set 1) scancode; `extended` sets KEYEVENTF_EXTENDEDKEY.
+message Key {
+  uint32 scancode = 1;
+  bool extended = 2;
+  bool down = 3;
+}

@@ -8,6 +8,7 @@ fn main() {
         "proto/teasup/v1/media.proto",
         "proto/teasup/v1/ipc.proto",
         "proto/teasup/v1/files.proto",
+        "proto/teasup/v1/input.proto",
     ];
     let mut cfg = prost_build::Config::new();
     cfg.out_dir(&out_dir);

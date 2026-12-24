@@ -6,13 +6,19 @@ use tauri::{Manager, State};
 use tokio::sync::Mutex;
 
 use teasup_master_core::{
-    AgentEntry, Catalog, ConnectionSettings, InterfaceInfo, MasterCore, PingResult, WolResult,
+    AgentEntry, Catalog, ConnectionSettings, ControlInput, InterfaceInfo, MasterCore, PingResult, WolResult,
 };
+
+struct ControlSlot {
+    conn: quinn::Connection,
+    stop: tokio::sync::oneshot::Sender<()>,
+}
 
 struct AppState {
     core: Arc<MasterCore>,
     fingerprint: String,
     previews: Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<()>>>,
+    controls: Mutex<std::collections::HashMap<String, ControlSlot>>,
 }
 
 #[tauri::command]
@@ -175,6 +181,114 @@ async fn monitor(
     result
 }
 
+#[tauri::command]
+fn open_control(app: tauri::AppHandle, id: String, name: String) -> Result<(), String> {
+    let target = serde_json::json!({ "id": id, "name": name }).to_string();
+    if let Some(win) = app.get_webview_window("control") {
+        win.eval(format!(
+            "window.__teasupSetTarget && window.__teasupSetTarget({target})"
+        ))
+        .map_err(|e| e.to_string())?;
+        win.set_title(&format!("TeaSup — управление: {name}"))
+            .map_err(|e| e.to_string())?;
+        win.show().map_err(|e| e.to_string())?;
+        let _ = win.set_focus();
+        return Ok(());
+    }
+    let script = format!("window.__TEASUP_CONTROL = {target};");
+    tauri::WebviewWindowBuilder::new(&app, "control", tauri::WebviewUrl::App("control.html".into()))
+        .title(format!("TeaSup — управление: {name}"))
+        .inner_size(1120.0, 760.0)
+        .initialization_script(&script)
+        .build()
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+async fn run_control(
+    state: &AppState,
+    ctl: teasup_master_core::Control,
+    ticket: &str,
+    frames: tauri::ipc::Channel<tauri::ipc::Response>,
+    stop: tokio::sync::oneshot::Sender<()>,
+) -> Result<(), String> {
+    state.controls.lock().await.insert(
+        ticket.to_string(),
+        ControlSlot {
+            conn: ctl.connection().clone(),
+            stop,
+        },
+    );
+    let mut last = -1;
+    loop {
+        let frame = ctl.next_frame().await.map_err(|e| e.to_string())?;
+        if frame.pts_us <= last {
+            continue;
+        }
+        last = frame.pts_us;
+        let mut packet = Vec::with_capacity(8 + frame.data.len());
+        packet.extend_from_slice(&last.to_le_bytes());
+        packet.extend_from_slice(&frame.data);
+        frames
+            .send(tauri::ipc::Response::new(packet))
+            .map_err(|e| e.to_string())?;
+    }
+}
+
+#[tauri::command]
+async fn control(
+    state: State<'_, AppState>,
+    id: String,
+    ticket: String,
+    frames: tauri::ipc::Channel<tauri::ipc::Response>,
+) -> Result<(), String> {
+    let agent = state.core.get_agent(&id).await.ok_or("unknown agent")?;
+    let addr = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        MasterCore::resolve_agent(&agent),
+    )
+    .await
+    .map_err(|_| "resolve timeout")?
+    .map_err(|e| e.to_string())?;
+    if state.controls.lock().await.len() >= 4 {
+        return Err("control limit".into());
+    }
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let ctl = tokio::time::timeout(std::time::Duration::from_secs(12), state.core.control(addr))
+        .await
+        .map_err(|_| "control timeout")?
+        .map_err(|e| e.to_string())?;
+    let result = tokio::select! {
+        _ = rx => Ok(()),
+        r = run_control(&state, ctl, &ticket, frames, tx) => r,
+    };
+    state.controls.lock().await.remove(&ticket);
+    result
+}
+
+#[tauri::command]
+async fn control_input(
+    state: State<'_, AppState>,
+    ticket: String,
+    event: ControlInput,
+) -> Result<(), String> {
+    let conn = {
+        let map = state.controls.lock().await;
+        map.get(&ticket).ok_or("control not active")?.conn.clone()
+    };
+    teasup_master_core::send_input(&conn, event)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn stop_control(state: State<'_, AppState>, ticket: String) -> Result<(), String> {
+    if let Some(slot) = state.controls.lock().await.remove(&ticket) {
+        let _ = slot.stop.send(());
+    }
+    Ok(())
+}
+
 fn main() {
     let keys_dir = std::env::var("TEASUP_MASTER_KEYS")
         .map(std::path::PathBuf::from)
@@ -184,6 +298,7 @@ fn main() {
         fingerprint: core.fingerprint(),
         core: Arc::new(core),
         previews: Mutex::default(),
+        controls: Mutex::default(),
     };
 
     tauri::Builder::default()
@@ -191,6 +306,10 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             monitor,
             stop_monitor,
+            control,
+            control_input,
+            stop_control,
+            open_control,
             list_agents,
             add_agent,
             remove_agent,

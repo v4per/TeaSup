@@ -1,17 +1,17 @@
 # Graph Report - TeaSup  (2026-12-25)
 
 ## Corpus Check
-- 67 files · ~71,395 words
+- 69 files · ~74,991 words
 - Verdict: corpus is large enough that graph structure adds value.
-- Unclassified: 9 file(s) not represented in the graph (top: .proto 4, (none) 2, .toml 2)
+- Unclassified: 10 file(s) not represented in the graph (top: .proto 5, (none) 2, .toml 2)
 
 ## Summary
-- 828 nodes · 1517 edges · 48 communities (30 shown, 18 thin omitted)
-- Extraction: 95% EXTRACTED · 5% INFERRED · 0% AMBIGUOUS · INFERRED: 79 edges (avg confidence: 0.84)
+- 898 nodes · 1683 edges · 47 communities (32 shown, 15 thin omitted)
+- Extraction: 95% EXTRACTED · 5% INFERRED · 0% AMBIGUOUS · INFERRED: 83 edges (avg confidence: 0.84)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `82f66a3d`
+- Built from commit: `136c3884`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -25,101 +25,105 @@
 - service/src/monitor.rs
 - master-core/src/lib.rs
 - catalog.rs
-- Error
+- session.rs
 - video/src/lib.rs
+- service/src/monitor.rs
 - svc.rs
 - tauri.conf.json
 - teasup-common
-- master.rs
 - limits.rs
 - default.json
 - createCard
 - ipc/src/lib.rs
-- worker/src/monitor.rs
 - Module
 - Action
 - cli/src/main.rs
 - IpcFrame
 - settings.js
-- DxgiCapturer
+- control.js
 - service/src/monitor.rs
-- Capturer
+- input.rs
+- master/src/main.rs
 - service/src/lib.rs
-- src/codec.rs
+- cli/src/main.rs
 - FrameError
 - tests/codec.rs
 - ProtocolError
-- ServiceConfig
+- ping.rs
 
 ## God Nodes (most connected - your core abstractions)
-1. `MasterCore` - 33 edges
-2. `Identity` - 20 edges
-3. `Module` - 19 edges
-4. `AppState` - 17 edges
-5. `BgraFrame` - 15 edges
-6. `client_endpoint()` - 15 edges
-7. `DxgiCapturer` - 14 edges
-8. `AgentEntry` - 14 edges
-9. `Catalog` - 13 edges
-10. `server_endpoint()` - 13 edges
+1. `MasterCore` - 35 edges
+2. `Module` - 24 edges
+3. `AppState` - 22 edges
+4. `Identity` - 20 edges
+5. `Action` - 17 edges
+6. `client_endpoint()` - 16 edges
+7. `AgentEntry` - 15 edges
+8. `BgraFrame` - 15 edges
+9. `serve_connection()` - 14 edges
+10. `DxgiCapturer` - 13 edges
 
 ## Surprising Connections (you probably didn't know these)
+- `connect_agent()` --calls--> `client_endpoint()`  [INFERRED]
+  crates/cli/src/main.rs → crates/transport/src/lib.rs
+- `connect_agent()` --calls--> `connect()`  [INFERRED]
+  crates/cli/src/main.rs → crates/transport/src/lib.rs
+- `master_ping_roundtrip()` --calls--> `server_endpoint()`  [INFERRED]
+  crates/master-core/tests/master.rs → crates/transport/src/lib.rs
 - `spawn_server()` --calls--> `load_identities()`  [INFERRED]
   crates/service/tests/ping.rs → crates/service/src/lib.rs
 - `dispatch_ping_returns_pong()` --calls--> `dispatch()`  [INFERRED]
   crates/service/tests/ping.rs → crates/service/src/lib.rs
-- `relay()` --calls--> `encode()`  [INFERRED]
-  crates/service/src/monitor.rs → crates/service/src/lib.rs
-- `spawn_server()` --calls--> `serve_connection()`  [INFERRED]
-  crates/service/tests/ping.rs → crates/service/src/lib.rs
-- `listen()` --calls--> `server_endpoint()`  [INFERRED]
-  crates/service/src/lib.rs → crates/transport/src/lib.rs
 
 ## Import Cycles
 - 1-file cycle: `crates/capture/src/lib.rs -> crates/capture/src/lib.rs`
 - 2-file cycle: `crates/video/src/ffmpeg.rs -> crates/video/src/lib.rs -> crates/video/src/ffmpeg.rs`
 
-## Communities (48 total, 18 thin omitted)
+## Communities (47 total, 15 thin omitted)
 
 ### Community 0 - "constants.rs"
 Cohesion: 0.02
 Nodes (85): ANNOTATE, AUTH_OK, BLOCK_APP, BLOCK_DOMAIN, BLOCK_INTERNET, BROADCAST, CANCEL, CAPTURE (+77 more)
 
 ### Community 1 - "transport/src/lib.rs"
-Cohesion: 0.07
-Nodes (26): TlsIdentity, allowed_masters_file_overrides_pinned_master(), dispatch_ping_returns_pong(), quic_service_ping_roundtrip(), spawn_server(), unknown_master_key_gets_auth_denied(), algs(), authenticate() (+18 more)
+Cohesion: 0.08
+Nodes (18): algs(), authenticate(), echo_client(), echo_server_stream(), err(), key_der(), PinnedClientVerifier, PinnedServerVerifier (+10 more)
 
 ### Community 2 - "capture/src/lib.rs"
-Cohesion: 0.09
-Nodes (4): monitor_list_is_consistent(), MonitorInfo, monitors(), outputs()
+Cohesion: 0.06
+Nodes (10): Capturer, desktop_dxgi(), DxgiCapturer, every_monitor_is_capturable(), monitor_list_is_consistent(), MonitorInfo, monitors(), outputs() (+2 more)
 
 ### Community 3 - "crypto/src/lib.rs"
-Cohesion: 0.05
-Nodes (19): dpapi_roundtrip(), protect(), unprotect(), Error, hex_encode(), Identity, pkcs8_ed25519(), PublicKey (+11 more)
+Cohesion: 0.07
+Nodes (16): dpapi_roundtrip(), protect(), unprotect(), Error, hex_encode(), Identity, pkcs8_ed25519(), PublicKey (+8 more)
 
 ### Community 4 - "discovery/src/lib.rs"
-Cohesion: 0.11
-Nodes (18): AgentAnnouncement, BROADCAST_MAGIC, BROADCAST_PORT, browse(), default_broadcast_addr(), discover_broadcast(), register(), SERVICE_TYPE (+10 more)
+Cohesion: 0.07
+Nodes (15): DeviceId, RequestId, SessionId, AgentAnnouncement, BROADCAST_MAGIC, BROADCAST_PORT, browse(), default_broadcast_addr() (+7 more)
 
 ### Community 5 - "protocol/src/lib.rs"
-Cohesion: 0.21
+Cohesion: 0.27
 Nodes (4): event(), request(), response(), envelope_roundtrip()
 
 ### Community 7 - "master-core/src/lib.rs"
-Cohesion: 0.05
-Nodes (48): addresses(), mac_bytes(), macs(), normalize_mac(), validate_address(), atomic_replace(), Catalog, CatalogEntry (+40 more)
+Cohesion: 0.06
+Nodes (35): TlsIdentity, default_catalog_path(), AgentEntry, CatalogEntry, Control, ControlInput, Key, MouseButton (+27 more)
 
 ### Community 8 - "catalog.rs"
 Cohesion: 0.06
-Nodes (31): load_toml(), parse_toml(), Error, Config, Crypto, Internal, InvalidInput, Io (+23 more)
+Nodes (39): load_toml(), parse_toml(), Error, Config, Crypto, Internal, InvalidInput, Io (+31 more)
 
-### Community 9 - "Error"
-Cohesion: 0.15
-Nodes (3): DeviceId, RequestId, SessionId
+### Community 9 - "session.rs"
+Cohesion: 0.11
+Nodes (12): new_ring(), SharedRing, SLOT_ALIGN, OwnedHandle, spawn_in_session(), spawn_worker(), winlogon_pid(), winlogon_pid_is_session_scoped() (+4 more)
 
 ### Community 10 - "video/src/lib.rs"
-Cohesion: 0.10
-Nodes (15): ffmpeg_probe(), FfmpegEncoder, bgra_to_rgb(), BgraFrame, Decoder, downscale_bgra(), Encoder, jpeg_roundtrip_keeps_dimensions() (+7 more)
+Cohesion: 0.06
+Nodes (23): ffmpeg_probe(), FfmpegEncoder, bgra_to_rgb(), BgraFrame, Decoder, downscale_bgra(), Encoder, jpeg_roundtrip_keeps_dimensions() (+15 more)
+
+### Community 11 - "service/src/monitor.rs"
+Cohesion: 0.15
+Nodes (6): Active, active_slot(), ActiveGuard, clear_active(), set_active(), SLOT
 
 ### Community 12 - "svc.rs"
 Cohesion: 0.13
@@ -149,10 +153,6 @@ Nodes (3): byId(), createCard(), refresh()
 Cohesion: 0.08
 Nodes (7): accept(), client_pid(), connect_client(), create_server(), current_user_sid(), PIPE_FRAME_MAX, wide()
 
-### Community 23 - "worker/src/monitor.rs"
-Cohesion: 0.19
-Nodes (4): Options, parses_optional_monitor(), pump(), spawn()
-
 ### Community 24 - "Module"
 Cohesion: 0.12
 Nodes (17): Module, Capture, Chat, Classroom, Clipboard, Demo, Desktop, Discovery (+9 more)
@@ -162,8 +162,8 @@ Cohesion: 0.20
 Nodes (10): Action, Get, Info, Inject, Lock, Ping, Set, Start (+2 more)
 
 ### Community 26 - "cli/src/main.rs"
-Cohesion: 0.08
-Nodes (23): connect_agent(), flag(), flag_num(), flag_string(), load_or_create(), main(), request(), response_payload() (+15 more)
+Cohesion: 0.12
+Nodes (14): dispatch(), hello_frame(), invalid(), is_allowed(), read_token_from_stdin(), serve_stream(), WorkerConfig, main() (+6 more)
 
 ### Community 27 - "IpcFrame"
 Cohesion: 0.27
@@ -173,53 +173,61 @@ Nodes (8): decode_ipc(), encode_ipc(), recv_frame(), recv_output(), send_frame()
 Cohesion: 0.57
 Nodes (6): addRow(), byId(), catalog, collectEntries(), load(), loadIfaces()
 
-### Community 30 - "service/src/monitor.rs"
-Cohesion: 0.21
-Nodes (5): call(), is_interactive(), relay(), SLOT, start()
+### Community 29 - "control.js"
+Cohesion: 0.22
+Nodes (13): byId(), ctx, flushMoves(), KEYMAP, queueMove(), releaseKeys(), screen, sendInputFor() (+5 more)
 
-### Community 31 - "Capturer"
-Cohesion: 0.25
-Nodes (4): Capturer, desktop_dxgi(), synthetic_capture_changes_frames(), SyntheticCapturer
+### Community 30 - "service/src/monitor.rs"
+Cohesion: 0.29
+Nodes (6): call(), error_response(), is_interactive(), relay(), request(), start()
+
+### Community 31 - "input.rs"
+Cohesion: 0.24
+Nodes (6): decode(), decodes_events_and_rejects_empty(), inject(), maps_events_to_send_input_flags(), roundtrip(), to_input()
+
+### Community 32 - "master/src/main.rs"
+Cohesion: 0.13
+Nodes (23): ConnectionSettings, PingResult, add_agent(), apply_catalog(), AppState, control(), control_input(), ControlSlot (+15 more)
 
 ### Community 33 - "service/src/lib.rs"
-Cohesion: 0.24
-Nodes (8): master_ping_roundtrip(), Auth, decode(), denied(), dispatch(), encode(), load_identities(), serve_connection()
+Cohesion: 0.19
+Nodes (13): master_ping_roundtrip(), Auth, decode(), denied(), dispatch(), encode(), listen(), load_identities() (+5 more)
 
-### Community 38 - "FrameError"
-Cohesion: 0.29
-Nodes (6): FrameError, Io, TooLarge, Truncated, teasup_common::Error, write_frame()
+### Community 35 - "cli/src/main.rs"
+Cohesion: 0.36
+Nodes (9): connect_agent(), flag(), flag_num(), flag_string(), load_or_create(), main(), request(), response_payload() (+1 more)
+
+### Community 37 - "FrameError"
+Cohesion: 0.15
+Nodes (7): FrameError, Io, TooLarge, Truncated, read_frame(), teasup_common::Error, write_frame()
 
 ### Community 39 - "tests/codec.rs"
-Cohesion: 0.60
+Cohesion: 0.48
 Nodes (5): decode_frame(), encode_frame(), frame_rejects_oversized(), frame_roundtrip(), frame_truncated()
 
 ### Community 40 - "ProtocolError"
 Cohesion: 0.50
 Nodes (4): Error, ProtocolError, Empty, TooLarge
 
-### Community 41 - "ServiceConfig"
-Cohesion: 0.29
-Nodes (5): listen(), run(), run_interactive(), ServiceConfig, main()
-
 ## Knowledge Gaps
-- **42 isolated node(s):** `Control`, `Monitor`, `Capture`, `Chat`, `Classroom` (+37 more)
-  These have ≤1 connection - possible missing edges. (Counts symbols only; 335 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
-- **18 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+- **44 isolated node(s):** `Monitor`, `Control`, `Control`, `Monitor`, `Capture` (+39 more)
+  These have ≤1 connection - possible missing edges. (Counts symbols only; 351 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+- **15 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `Error` connect `crypto/src/lib.rs` to `catalog.rs`, `constants.rs`, `video/src/lib.rs`?**
-  _High betweenness centrality (0.186) - this node is a cross-community bridge._
-- **What connects `Control`, `Monitor`, `Capture` to the rest of the system?**
-  _42 weakly-connected nodes found - possible missing edges._
+- **Why does `Error` connect `crypto/src/lib.rs` to `catalog.rs`, `session.rs`, `video/src/lib.rs`, `constants.rs`?**
+  _High betweenness centrality (0.092) - this node is a cross-community bridge._
+- **What connects `Monitor`, `Control`, `Control` to the rest of the system?**
+  _44 weakly-connected nodes found - possible missing edges._
 - **Should `constants.rs` be split into smaller, more focused modules?**
   _Cohesion score 0.023255813953488372 - nodes in this community are weakly interconnected._
-- **Why does `Module` connect `Module` to `constants.rs`, `protocol/src/lib.rs`, `tests/codec.rs`?**
-  _High betweenness centrality (0.043) - this node is a cross-community bridge._
+- **Why does `Module` connect `Module` to `constants.rs`, `service/src/lib.rs`, `cli/src/main.rs`, `protocol/src/lib.rs`, `tests/codec.rs`, `master-core/src/lib.rs`, `ping.rs`, `cli/src/main.rs`?**
+  _High betweenness centrality (0.085) - this node is a cross-community bridge._
 - **Should `transport/src/lib.rs` be split into smaller, more focused modules?**
-  _Cohesion score 0.06947996589940324 - nodes in this community are weakly interconnected._
-- **Why does `Identity` connect `crypto/src/lib.rs` to `service/src/lib.rs`, `cli/src/main.rs`, `transport/src/lib.rs`, `master-core/src/lib.rs`?**
-  _High betweenness centrality (0.042) - this node is a cross-community bridge._
+  _Cohesion score 0.07581453634085213 - nodes in this community are weakly interconnected._
+- **Why does `Action` connect `Action` to `constants.rs`, `service/src/lib.rs`, `cli/src/main.rs`, `protocol/src/lib.rs`, `tests/codec.rs`, `master-core/src/lib.rs`, `ping.rs`, `cli/src/main.rs`?**
+  _High betweenness centrality (0.071) - this node is a cross-community bridge._
 - **Should `capture/src/lib.rs` be split into smaller, more focused modules?**
-  _Cohesion score 0.09230769230769231 - nodes in this community are weakly interconnected._
+  _Cohesion score 0.06205673758865248 - nodes in this community are weakly interconnected._

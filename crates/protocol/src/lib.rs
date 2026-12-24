@@ -11,7 +11,8 @@ pub mod pb {
 pub use codec::{decode_frame, encode_frame, read_frame, write_frame, FrameError};
 pub use constants::{action, module, Action, Module, ProtocolError};
 pub use pb::{
-    Envelope, Event, FileBegin, FileChunk, FileEnd, FileFrame, IpcFrame, MediaFrame, Request, Response,
+    Envelope, Event, FileBegin, FileChunk, FileEnd, FileFrame, InputEvent, IpcFrame, MediaFrame, Request,
+    Response,
 };
 
 /// Build a request envelope.

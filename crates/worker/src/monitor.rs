@@ -5,15 +5,32 @@ use teasup_protocol::{pb::ipc_frame::Body, IpcFrame, MediaFrame};
 use teasup_video::{Encoder, JpegEncoder, Profile};
 use tokio::sync::{mpsc::Sender, oneshot};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Monitor,
+    Control,
+}
+
+impl Mode {
+    fn profile(self) -> Profile {
+        match self {
+            Mode::Monitor => Profile::Monitor,
+            Mode::Control => Profile::Control,
+        }
+    }
+}
+
 pub struct Options {
     id: String,
+    mode: Mode,
     width: u32,
     fps: u32,
     monitor: u32,
 }
+
 impl Options {
     pub fn parse(bytes: &[u8]) -> Result<Self> {
-        let bad = || super::invalid("expected id|MONITOR|width(64..960)|fps(1..5)[|monitor]");
+        let bad = || super::invalid("expected id|MONITOR|CONTROL|width|fps[|monitor]");
         let text = std::str::from_utf8(bytes).map_err(|_| bad())?;
         let mut parts = text.split('|');
         let id = parts.next().ok_or_else(bad)?;
@@ -22,19 +39,29 @@ impl Options {
             || !id
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-            || parts.next() != Some("MONITOR")
         {
             return Err(bad());
         }
+        let mode = match parts.next() {
+            Some("MONITOR") => Mode::Monitor,
+            Some("CONTROL") => Mode::Control,
+            _ => return Err(bad()),
+        };
         let width = parts
             .next()
             .and_then(|v| v.parse().ok())
-            .filter(|v| (64..=960).contains(v))
+            .filter(|v| match mode {
+                Mode::Monitor => (64..=960).contains(v),
+                Mode::Control => (320..=1920).contains(v),
+            })
             .ok_or_else(bad)?;
         let fps = parts
             .next()
             .and_then(|v| v.parse().ok())
-            .filter(|v| (1..=5).contains(v))
+            .filter(|v| match mode {
+                Mode::Monitor => (1..=5).contains(v),
+                Mode::Control => (1..=30).contains(v),
+            })
             .ok_or_else(bad)?;
         let monitor = match parts.next() {
             None => 0,
@@ -45,6 +72,7 @@ impl Options {
         }
         Ok(Self {
             id: id.into(),
+            mode,
             width,
             fps,
             monitor,
@@ -70,8 +98,15 @@ fn pump(
     tx: &Sender<IpcFrame>,
     stop: oneshot::Sender<()>,
 ) -> Result<()> {
+    let profile = opts.mode.profile();
     let mut jpeg = JpegEncoder::new();
-    let mut avc = teasup_video::FfmpegEncoder::from_env();
+    // Per-frame FFmpeg startup is only fast enough for the 2-5 fps monitor profile.
+    // shortcut: CONTROL stays on JPEG until a persistent H.264 encoder exists.
+    let mut avc = if opts.mode == Mode::Monitor {
+        teasup_video::FfmpegEncoder::from_env()
+    } else {
+        None
+    };
     let interval = Duration::from_secs(1) / opts.fps;
     let origin = Instant::now();
     let mut seq = 2;
@@ -83,14 +118,14 @@ fn pump(
             Err(e) => return Err(e),
         };
         let frame = raw.thumbnail(opts.width)?;
-        let data = match avc.as_mut().map(|enc| enc.encode(&frame, Profile::Monitor)) {
+        let data = match avc.as_mut().map(|enc| enc.encode(&frame, profile)) {
             Some(Ok(packet)) => packet,
             other => {
                 if let Some(Err(e)) = other {
                     eprintln!("H.264 unavailable: {e}, using JPEG");
                     avc = None;
                 }
-                jpeg.encode(&frame, Profile::Monitor)?
+                jpeg.encode(&frame, profile)?
             }
         };
         seq += 1;
@@ -119,6 +154,8 @@ fn parses_optional_monitor() {
     assert_eq!((o.width, o.fps, o.monitor), (480, 3, 0));
     let o = Options::parse(b"preview|MONITOR|480|3|2").unwrap();
     assert_eq!(o.monitor, 2);
+    let o = Options::parse(b"ctl|CONTROL|1280|15").unwrap();
+    assert_eq!((o.mode, o.width, o.fps), (Mode::Control, 1280, 15));
     for s in [
         "preview|MONITOR|480|3|",
         "preview|MONITOR|480|3|x",
@@ -136,8 +173,31 @@ fn rejects_bad_limits() {
         "a|MONITOR|320|0",
         "a|MONITOR|961|4",
         "a|MONITOR|320|6",
-        "a|CONTROL|320|3",
+        "a|CONTROL|320|0",
+        "a|CONTROL|319|3",
+        "a|CONTROL|1921|3",
+        "a|CONTROL|1280|31",
+        "a|DEMO|320|3",
     ] {
-        assert!(Options::parse(s.as_bytes()).is_err());
+        assert!(Options::parse(s.as_bytes()).is_err(), "{s}");
     }
+}
+
+#[tokio::test]
+async fn control_pump_emits_frames() {
+    let opts = Options::parse(b"ctl|CONTROL|320|10").unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(2);
+    let (stop, _cancel) = oneshot::channel();
+    let handle =
+        std::thread::spawn(move || pump(teasup_capture::SyntheticCapturer::new(640, 480), opts, &tx, stop));
+    let frame = rx.recv().await.expect("frame");
+    let Some(Body::Media(media)) = frame.body else {
+        panic!("expected media");
+    };
+    assert_eq!(media.stream_id, "ctl");
+    assert_eq!((media.width, media.height), (320, 240));
+    assert!(media.keyframe);
+    assert!(media.data.starts_with(&[0xFF, 0xD8]));
+    drop(rx);
+    handle.join().unwrap().unwrap();
 }

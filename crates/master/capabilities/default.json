@@ -2,6 +2,6 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default capability for TeaSup Master",
-  "windows": ["main", "settings"],
+  "windows": ["main", "settings", "control"],
   "permissions": ["core:default"]
 }

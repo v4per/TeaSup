@@ -89,6 +89,89 @@ pub struct WolResult {
     pub status: String,
 }
 
+/// Send one request envelope over a fresh bi-stream and await its response.
+pub async fn send_request(conn: &quinn::Connection, env: &Envelope) -> Result<Envelope> {
+    let (mut send, mut recv) = conn
+        .open_bi()
+        .await
+        .map_err(|e| Error::Transport(e.to_string()))?;
+    let mut bytes = Vec::new();
+    env.encode(&mut bytes)
+        .map_err(|e| Error::Protocol(e.to_string()))?;
+    framing::write_frame(&mut send, &bytes, CONTROL_MAX).await?;
+    send.finish().map_err(|e| Error::Transport(e.to_string()))?;
+    let reply = framing::read_frame(&mut recv, CONTROL_MAX).await?;
+    Envelope::decode(reply.as_slice()).map_err(|e| Error::Protocol(e.to_string()))
+}
+
+/// Remote-control input event sent from the webview to an active control stream.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ControlInput {
+    /// Normalized absolute pointer position (0..=65535 across the captured frame).
+    MouseMove {
+        x: u16,
+        y: u16,
+    },
+    /// `button`: 1 = left, 2 = right, 3 = middle.
+    MouseButton {
+        button: u8,
+        down: bool,
+    },
+    Wheel {
+        delta: i16,
+    },
+    /// Hardware (set 1) keyboard scancode.
+    Key {
+        scancode: u16,
+        extended: bool,
+        down: bool,
+    },
+}
+
+impl ControlInput {
+    pub fn to_proto(&self) -> teasup_protocol::InputEvent {
+        use teasup_protocol::pb::{input_event::Event, Key, MouseButton, MouseMove, Wheel};
+        let event = match *self {
+            ControlInput::MouseMove { x, y } => Event::MouseMove(MouseMove {
+                x: x.into(),
+                y: y.into(),
+            }),
+            ControlInput::MouseButton { button, down } => Event::MouseButton(MouseButton {
+                button: button.into(),
+                down,
+            }),
+            ControlInput::Wheel { delta } => Event::Wheel(Wheel { delta: delta.into() }),
+            ControlInput::Key {
+                scancode,
+                extended,
+                down,
+            } => Event::Key(Key {
+                scancode: scancode.into(),
+                extended,
+                down,
+            }),
+        };
+        teasup_protocol::InputEvent { event: Some(event) }
+    }
+}
+
+/// Send one `input.inject` request over an active control connection.
+pub async fn send_input(conn: &quinn::Connection, event: ControlInput) -> Result<()> {
+    let mut payload = Vec::new();
+    event
+        .to_proto()
+        .encode(&mut payload)
+        .map_err(|e| Error::Protocol(e.to_string()))?;
+    let env = teasup_protocol::request(module::INPUT, action::INJECT, payload);
+    let resp = send_request(conn, &env).await?;
+    match resp.body {
+        Some(teasup_protocol::pb::envelope::Body::Response(r)) if r.code == 0 => Ok(()),
+        Some(teasup_protocol::pb::envelope::Body::Response(r)) => Err(Error::Protocol(r.message)),
+        _ => Err(Error::Protocol("unexpected response".into())),
+    }
+}
+
 /// Master state: identities, pinned peer cert, catalog, live connections.
 pub struct MasterCore {
     keys_dir: PathBuf,
@@ -265,17 +348,7 @@ impl MasterCore {
 
     /// Send one request envelope over a fresh bi-stream and await its response.
     pub async fn request(&self, conn: &quinn::Connection, env: &Envelope) -> Result<Envelope> {
-        let (mut send, mut recv) = conn
-            .open_bi()
-            .await
-            .map_err(|e| Error::Transport(e.to_string()))?;
-        let mut bytes = Vec::new();
-        env.encode(&mut bytes)
-            .map_err(|e| Error::Protocol(e.to_string()))?;
-        framing::write_frame(&mut send, &bytes, CONTROL_MAX).await?;
-        send.finish().map_err(|e| Error::Transport(e.to_string()))?;
-        let reply = framing::read_frame(&mut recv, CONTROL_MAX).await?;
-        Envelope::decode(reply.as_slice()).map_err(|e| Error::Protocol(e.to_string()))
+        send_request(conn, env).await
     }
 
     /// Separate transport lifetime: closing the preview never closes a ping connection.
@@ -290,6 +363,20 @@ impl MasterCore {
         let monitor = Monitor(conn);
         start_capture(self, &monitor.0, "preview", "MONITOR", 480, 3).await?;
         Ok(monitor)
+    }
+
+    /// Open a control stream: 1280-wide 15 fps CONTROL frames plus `input.inject`
+    /// on the same connection.
+    pub async fn control(&self, addr: SocketAddr) -> Result<Control> {
+        let pin = self
+            .pinned_service_cert
+            .as_deref()
+            .ok_or_else(|| Error::Crypto("missing pin".into()))?;
+        let ep = client_endpoint(&self.master_tls, pin)?;
+        let conn = connect(&ep, addr).await?;
+        teasup_transport::authenticate(&conn, &self.master_id.fingerprint()).await?;
+        start_capture(self, &conn, "control", "CONTROL", 1280, 15).await?;
+        Ok(Control(conn))
     }
 
     /// Ping an agent by address; returns `ok` and the response message.
@@ -511,5 +598,37 @@ impl Monitor {
             return Err(Error::Protocol("invalid preview".into()));
         }
         Ok(f)
+    }
+}
+
+/// Full-size remote-control stream (CONTROL profile) with input injection.
+pub struct Control(quinn::Connection);
+impl Drop for Control {
+    fn drop(&mut self) {
+        self.0.close(0u32.into(), b"control stopped");
+    }
+}
+impl Control {
+    /// Underlying connection for `send_input`.
+    pub fn connection(&self) -> &quinn::Connection {
+        &self.0
+    }
+
+    pub async fn next_frame(&self) -> Result<MediaFrame> {
+        let f = recv_media(&self.0).await?;
+        if f.stream_id != "control"
+            || f.width == 0
+            || f.width > 1920
+            || f.height == 0
+            || f.height > 4096
+            || f.data.is_empty()
+        {
+            return Err(Error::Protocol("invalid control frame".into()));
+        }
+        Ok(f)
+    }
+
+    pub async fn input(&self, event: ControlInput) -> Result<()> {
+        send_input(&self.0, event).await
     }
 }

@@ -1,6 +1,7 @@
 //! Session worker: connects to the privileged service over a named pipe and
 //! executes only the session-scoped modules on its allow-list.
 
+mod input;
 mod monitor;
 use teasup_common::{Error, Result};
 use teasup_ipc::{pipe_name, recv_frame, send_frame};
@@ -35,6 +36,10 @@ pub fn dispatch(env: &Envelope, payload: &[u8]) -> Envelope {
         match (env.module.as_str(), env.action.as_str()) {
             (module::CAPTURE, action::START) => match monitor::Options::parse(payload) {
                 Ok(_) => (0, "started".into(), Vec::new()),
+                Err(e) => (-1, e.to_string(), Vec::new()),
+            },
+            (module::INPUT, action::INJECT) => match input::inject(payload) {
+                Ok(()) => (0, "ok".into(), Vec::new()),
                 Err(e) => (-1, e.to_string(), Vec::new()),
             },
             (module::INPUT, action::STATE) => (0, "idle".into(), b"idle".to_vec()),

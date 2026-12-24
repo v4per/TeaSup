@@ -127,6 +127,32 @@ async fn quic_service_ping_roundtrip() {
         _ => panic!("expected response"),
     }
 
+    // input.inject with no active capture worker reaches the relay registry and
+    // is refused there, not as an unsupported module action.
+    let (mut send, mut recv) = conn.open_bi().await.unwrap();
+    let inject = teasup_protocol::request(module::INPUT, action::INJECT, vec![1, 2, 3]);
+    let mut inject_bytes = Vec::new();
+    inject.encode(&mut inject_bytes).unwrap();
+    framing::write_frame(&mut send, &inject_bytes, CONTROL_MAX)
+        .await
+        .unwrap();
+    send.finish().unwrap();
+    let reply = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        framing::read_frame(&mut recv, CONTROL_MAX),
+    )
+    .await
+    .expect("read timeout")
+    .unwrap();
+    let resp = teasup_protocol::Envelope::decode(reply.as_slice()).unwrap();
+    match resp.body {
+        Some(teasup_protocol::pb::envelope::Body::Response(r)) => {
+            assert_eq!(r.code, -1);
+            assert_eq!(r.message, "no active capture session");
+        }
+        _ => panic!("expected response"),
+    }
+
     conn.close(0u32.into(), b"done");
     let _ = tokio::time::timeout(std::time::Duration::from_secs(5), server).await;
     let _ = std::fs::remove_dir_all(&dir);

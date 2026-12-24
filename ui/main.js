@@ -11,6 +11,7 @@ function createCard(agent) {
     <canvas hidden></canvas>
     <button class="ping">Ping</button>
     <button class="watch">Просмотр</button>
+    <button class="control">Управление</button>
     <button class="wake">Включить</button>
     <span class="status muted"></span>
     <div class="video muted" role="status"></div>`;
@@ -41,6 +42,14 @@ function createCard(agent) {
     const [res] = await invoke("wake_agents", { ids: [id] });
     status.textContent = res.status;
     status.className = "status " + (res.status.startsWith("Пакет") ? "ok" : "fail");
+  };
+  find(".control").onclick = () => {
+    card.stopPreview();
+    invoke("open_control", { id, name }).catch(e => {
+      const status = find(".status");
+      status.textContent = String(e);
+      status.className = "status fail";
+    });
   };
   const button = find(".watch");
   const status = find(".video");

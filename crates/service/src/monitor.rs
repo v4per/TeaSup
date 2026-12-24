@@ -1,18 +1,93 @@
 use super::*;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use teasup_ipc::{pipe, pipe_name, recv_frame, recv_output, send_frame};
 use teasup_protocol::{
     pb::{envelope, ipc_frame::Body},
     IpcFrame,
 };
 use tokio::{
-    sync::Semaphore,
+    sync::{mpsc, oneshot, Semaphore},
     time::{timeout, Duration},
 };
 use uuid::Uuid;
 
-/// One active capture session on this host (the preview connection holds it
-/// until it closes); a second concurrent capture is rejected as busy.
+/// One active capture session on this host (the preview/control connection
+/// holds it until it closes); a second concurrent capture is rejected as busy.
 static SLOT: Semaphore = Semaphore::const_new(1);
+
+/// The worker owning the current capture: a command channel into its pipe and
+/// pending one-shot requests awaiting an Envelope response.
+struct Active {
+    tx: mpsc::Sender<IpcFrame>,
+    pending: StdMutex<HashMap<String, oneshot::Sender<Envelope>>>,
+}
+
+fn active_slot() -> &'static StdMutex<Option<Arc<Active>>> {
+    static ACTIVE: OnceLock<StdMutex<Option<Arc<Active>>>> = OnceLock::new();
+    ACTIVE.get_or_init(|| StdMutex::new(None))
+}
+
+fn set_active(active: Arc<Active>) {
+    *active_slot().lock().unwrap() = Some(active);
+}
+
+fn clear_active(active: &Arc<Active>) {
+    let mut slot = active_slot().lock().unwrap();
+    if slot.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, active)) {
+        *slot = None;
+    }
+}
+
+/// Clears the global slot when the capture relay ends or is cancelled.
+struct ActiveGuard(Arc<Active>);
+impl Drop for ActiveGuard {
+    fn drop(&mut self) {
+        clear_active(&self.0);
+    }
+}
+
+fn error_response(env: &Envelope, msg: &str) -> Envelope {
+    let mut resp = teasup_protocol::response(&env.request_id, -1, msg, vec![]);
+    resp.module = env.module.clone();
+    resp.action = env.action.clone();
+    resp
+}
+
+/// Forward one request (e.g. `input.inject`) to the active capture worker and
+/// await its response envelope.
+pub async fn request(env: Envelope) -> Envelope {
+    static REQ_SEQ: AtomicU64 = AtomicU64::new(1_000_000);
+    let Some(active) = active_slot().lock().unwrap().clone() else {
+        return error_response(&env, "no active capture session");
+    };
+    let (done, wait) = oneshot::channel();
+    active
+        .pending
+        .lock()
+        .unwrap()
+        .insert(env.request_id.clone(), done);
+    let frame = IpcFrame {
+        seq: REQ_SEQ.fetch_add(1, Ordering::Relaxed),
+        body: Some(Body::Envelope(env.clone())),
+    };
+    if active.tx.send(frame).await.is_err() {
+        active.pending.lock().unwrap().remove(&env.request_id);
+        return error_response(&env, "worker unavailable");
+    }
+    match timeout(Duration::from_secs(3), wait).await {
+        Ok(Ok(resp)) => resp,
+        Ok(Err(_)) => {
+            active.pending.lock().unwrap().remove(&env.request_id);
+            error_response(&env, "worker stopped")
+        }
+        Err(_) => {
+            active.pending.lock().unwrap().remove(&env.request_id);
+            error_response(&env, "worker timeout")
+        }
+    }
+}
 
 /// Start a worker in `sid` and exchange the first request. `interactive` selects
 /// plain child spawn (same session) vs. WTS/winlogon spawn (Session 0 service).
@@ -90,7 +165,7 @@ pub async fn relay(conn: quinn::Connection, mut send: quinn::SendStream, env: En
         } else {
             None
         };
-        let Some((_child, mut pipe, reply)) = startup else {
+        let Some((_child, pipe, reply)) = startup else {
             let msg = if permit.is_err() {
                 "monitor busy"
             } else {
@@ -101,21 +176,49 @@ pub async fn relay(conn: quinn::Connection, mut send: quinn::SendStream, env: En
             let _ = send.finish();
             return Ok::<(), Error>(());
         };
-        framing::write_frame(&mut send, &encode(&reply)?, CONTROL_MAX).await?;
-        let _ = send.finish();
-        if !matches!(reply.body,Some(envelope::Body::Response(r)) if r.code==0) {
+        if !matches!(reply.body, Some(envelope::Body::Response(ref r)) if r.code == 0) {
+            framing::write_frame(&mut send, &encode(&reply)?, CONTROL_MAX).await?;
+            let _ = send.finish();
             return Ok(());
         }
+        // Register the worker before acknowledging start so the first
+        // `input.inject` sent right after the reply finds it.
+        let (cmd_tx, mut cmd_rx) = mpsc::channel::<IpcFrame>(32);
+        let active = Arc::new(Active {
+            tx: cmd_tx,
+            pending: StdMutex::new(HashMap::new()),
+        });
+        let _guard = ActiveGuard(active.clone());
+        set_active(active.clone());
+        let (mut rd, mut wr) = tokio::io::split(pipe);
+        tokio::spawn(async move {
+            while let Some(frame) = cmd_rx.recv().await {
+                if let Err(e) = send_frame(&mut wr, &frame).await {
+                    tracing::warn!("worker write: {e}");
+                    break;
+                }
+            }
+        });
+        framing::write_frame(&mut send, &encode(&reply)?, CONTROL_MAX).await?;
+        let _ = send.finish();
         loop {
-            let Some(Body::Media(media)) = recv_output(&mut pipe).await?.body else {
-                return Err(Error::Internal("worker stopped".into()));
-            };
-            teasup_transport::send_media_once(
-                &conn,
-                &media.encode_to_vec(),
-                teasup_common::limits::MEDIA_MAX,
-            )
-            .await?;
+            let frame = recv_output(&mut rd).await?;
+            match frame.body {
+                Some(Body::Media(media)) => {
+                    teasup_transport::send_media_once(
+                        &conn,
+                        &media.encode_to_vec(),
+                        teasup_common::limits::MEDIA_MAX,
+                    )
+                    .await?;
+                }
+                Some(Body::Envelope(resp)) => {
+                    if let Some(tx) = active.pending.lock().unwrap().remove(&resp.request_id) {
+                        let _ = tx.send(resp);
+                    }
+                }
+                _ => return Err(Error::Internal("worker stopped".into())),
+            }
         }
     };
     tokio::select! {

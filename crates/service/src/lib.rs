@@ -151,6 +151,16 @@ pub async fn serve_connection(conn: quinn::Connection, auth: Auth, session: Opti
                 }
                 return;
             }
+            if env.module == module::INPUT
+                && matches!(env.body, Some(teasup_protocol::pb::envelope::Body::Request(_)))
+            {
+                let resp = monitor::request(env).await;
+                if let Ok(out) = encode(&resp) {
+                    let _ = framing::write_frame(&mut send, &out, CONTROL_MAX).await;
+                    let _ = send.finish();
+                }
+                return;
+            }
             if env.module == module::CAPTURE
                 && matches!(env.body, Some(teasup_protocol::pb::envelope::Body::Request(_)))
                 && (env.action == action::START || env.action == action::MONITORS)

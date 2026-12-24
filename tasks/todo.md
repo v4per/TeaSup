@@ -74,7 +74,8 @@
   - Acceptance: кодирование 480p@5fps; HW при наличии, иначе SW; параметры профиля применяются.
   - Verify: `cargo test -p video`; стенд CPU замер.
   - Files: `crates/video/src/*`.
-  - Частично: JPEG и H.264 libx264 (внешний FFmpeg, процесс на кадр) проверены; HW-кодеки, длительный энкодер и CONTROL не проверялись.
+  - Частично: JPEG и H.264 libx264 (внешний FFmpeg, процесс на кадр) проверены; HW-кодеки, длительный энкодер не проверялись.
+  - 25.12.2026: `capture.start` принимает профиль `CONTROL` (`id|CONTROL|width 320..1920|fps 1..30[|monitor]`); `CLI preview --mode CONTROL` проверен на одном ПК (1280×800 @15 fps, JPEG). CONTROL пока на JPEG (FFmpeg-процесс на кадр для 15–30 fps не успевает), `MONITOR` по-прежнему пробует FFmpeg H.264 с фолбэком на JPEG. Длительный энкодер/адаптивный битрейт/HW — позже.
 - [ ] **T12. media path + grid** — worker→IPC (SharedRing или кадры)→service→QUIC `media/<id>`; master demux; WebCodecs декодер → `<canvas>` сетка.
   - Acceptance: 13 миниатюр 2–5 fps; дроп старых кадров; обрывы восстанавливаются.
   - Verify: ручной стенд 13 ПК; `cargo test -p master-core`.
@@ -88,6 +89,7 @@
   - Acceptance: учитель управляет мышью/клавиатурой; масштаб/мультимонитор корректны.
   - Verify: ручной e2e; `cargo test -p mod-input`.
   - Files: `crates/modules/mod-input/src/*`, `crates/master-core/src`, `ui/src/Control*`.
+  - 25.12.2026: `input.proto` (`InputEvent`: MouseMove 0..65535, MouseButton 1/2/3, Wheel, Key scancode+extended); в worker `input.inject` через `SendInput` (абсолютные координаты, `KEYEVENTF_SCANCODE|EXTENDEDKEY`, ошибки валидации — code -1); service пересылает `input.*` активному capture-worker по pipe и ждёт ответ (тайм-аут 3 с); `MasterCore::control(addr)` — 1280×15 CONTROL-поток + `ControlInput`/`send_input`; Tauri команды `open_control`/`control`/`control_input`/`stop_control`, окно `control.html`+`control.js` (canvas, мышь/колесо/клавиатура по `e.code` → set 1 scancode, отпускание зажатых клавиш при blur). Проверено: `desktop_control_roundtrip` (кадр 1280×800, `input.inject` с неверной кнопкой доходит до worker и возвращает `unknown mouse button`), unit-тесты маппинга/JSON; ручной e2e в окне Tauri и реальная инъекция мыши/клавиатуры — на стенде.
 - [ ] **T14. mod-input lock** — LL-хуки `WH_KEYBOARD_LL/WH_MOUSE_LL` (message loop thread), пропуск injected, TRANSPARENT/OPAQUE overlay; reconciliation `state.json`.
   - Acceptance: физический ввод заблокирован, экран видим; инъекция учителя проходит; kill worker → блокировка восстанавливается; secure desktop ограничение задокументировано.
   - Verify: ручной e2e (стенд); `cargo test -p mod-input`.
