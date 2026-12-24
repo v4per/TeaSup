@@ -1,0 +1,20 @@
+[package]
+name = "teasup-master-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+teasup-common.workspace = true
+teasup-crypto.workspace = true
+teasup-protocol.workspace = true
+teasup-transport.workspace = true
+teasup-discovery = { path = "../discovery" }
+tokio.workspace = true
+quinn.workspace = true
+prost.workspace = true
+serde.workspace = true
+serde_json = "1"
+tracing = "0.1"
+
+[dev-dependencies]
+teasup-service = { path = "../service" }

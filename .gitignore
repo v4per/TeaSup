@@ -11,6 +11,8 @@ dist/
 
 # Local identities, credentials and runtime data
 /dev-keys-shared/
+/dev-keys/
+*.seed
 **/keys/
 *.key
 *.pem

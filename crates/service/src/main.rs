@@ -1,7 +1,7 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-use teasup_service::{run, ServiceConfig};
+use teasup_service::{run, run_interactive, ServiceConfig};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -32,6 +32,11 @@ async fn main() -> anyhow::Result<()> {
             _ => i += 1,
         }
     }
-    run(ServiceConfig { listen, keys_dir }).await?;
+    let cfg = ServiceConfig { listen, keys_dir };
+    if args.iter().any(|a| a == "--monitor") {
+        run_interactive(cfg).await?;
+    } else {
+        run(cfg).await?;
+    }
     Ok(())
 }

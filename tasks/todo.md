@@ -35,7 +35,7 @@
   - Acceptance: служба запускает worker; echo через IPC; при logoff завершается; kill → перезапуск.
   - Verify: `cargo test -p service -- ipc_roundtrip` (или е2е harness).
   - Files: `crates/worker/src/*`, `crates/service/src/session.rs`.
-- [ ] **T8. master skeleton** — `master-core` (ConnectionManager, Model, EventBus) + Tauri shell + UI ping/список; `cli`.
+- [x] **T8. master skeleton** — `master-core` (ConnectionManager, Model, EventBus) + Tauri shell + UI ping/список; `cli`.
   - Acceptance: мастер подключается по IP, показывает состояние; cli ping.
   - Verify: `cargo run -p teasup-master` (dev), `cargo test -p master-core`.
   - Files: `crates/master-core/src/*`, `crates/master/src/*`, `ui/src/*`.
@@ -131,3 +131,4 @@
   - Remaining: T6b Windows Service entry (`windows-service`), T7 worker IPC (`ipc.hello`, ModuleManager), T9 discovery, T8 full Tauri master.
 - **Phase 2 (T7, T9, T6b) — done.** `teasup-worker` (IPC-клиент, `ipc.hello` с session_id/token, `ModuleManager` allow-list только сессионных модулей; 5 тестов). `teasup-discovery` (mDNS `_teasup._udp.local` + UDP broadcast 11300 `TEASUP?`); 1 тест. `teasup-service --features service` — Windows Service entry (`windows-service` 0.6/0.8 `define_windows_service!`, SCM start/stop, `--service`). 24 теста, clippy/fmt clean.
   - Осталось: T8 `master-core` + Tauri 2 UI (сейчас только CLI-клиент), интеграция worker<->service через pipe в `serve_connection`, discovery в service/master.
+- **T8 — done.** `teasup-master-core` (AgentEntry registry, connection pool, pinned service cert, `ping`, `discover_agents`; 2 tests). `teasup-master` Tauri 2 app: commands `list_agents`, `add_agent`, `ping_agent`, `discover`, `master_fingerprint`; static UI `ui/{index.html,main.js}`; icons/icon.ico; window "TeaSup Master" verified starts (process alive, title shown). Tauri 2.13 + WebView2. Workspace: 26 tests, clippy/fmt clean.

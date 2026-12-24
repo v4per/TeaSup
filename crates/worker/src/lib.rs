@@ -1,6 +1,7 @@
 //! Session worker: connects to the privileged service over a named pipe and
 //! executes only the session-scoped modules on its allow-list.
 
+mod monitor;
 use teasup_common::{Error, Result};
 use teasup_ipc::{pipe_name, recv_frame, send_frame};
 use teasup_protocol::{action, module, Envelope, IpcFrame};
@@ -32,7 +33,10 @@ pub fn dispatch(env: &Envelope, payload: &[u8]) -> Envelope {
         )
     } else {
         match (env.module.as_str(), env.action.as_str()) {
-            (module::CAPTURE, action::START) => (0, "started".into(), env.action.as_bytes().to_vec()),
+            (module::CAPTURE, action::START) => match monitor::Options::parse(payload) {
+                Ok(_) => (0, "started".into(), Vec::new()),
+                Err(e) => (-1, e.to_string(), Vec::new()),
+            },
             (module::INPUT, action::STATE) => (0, "idle".into(), b"idle".to_vec()),
             (_, action::PING) => (0, "pong".into(), b"pong".to_vec()),
             _ => (0, "ok".into(), payload.to_vec()),
@@ -94,29 +98,67 @@ where
     let hello = hello_frame(cfg.session_id, &cfg.token);
     send_frame(&mut stream, &hello).await?;
 
-    loop {
-        let frame = match recv_frame(&mut stream).await {
-            Ok(f) => f,
-            Err(e) => {
-                let _ = e;
-                return Ok(());
+    let (mut reader, mut writer) = tokio::io::split(stream);
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<IpcFrame>(1);
+    let commands = async {
+        let mut capture = None;
+        loop {
+            let frame = match recv_frame(&mut reader).await {
+                Ok(f) => f,
+                Err(e) => {
+                    let _ = e;
+                    return Ok(());
+                }
+            };
+            let env = match frame.body {
+                Some(teasup_protocol::pb::ipc_frame::Body::Envelope(e)) => e,
+                _ => continue,
+            };
+            let payload = match &env.body {
+                Some(teasup_protocol::pb::envelope::Body::Request(r)) => r.payload.clone(),
+                _ => Vec::new(),
+            };
+            let mut resp = dispatch(&env, &payload);
+            let mut start = None;
+            if env.module == module::CAPTURE {
+                match env.action.as_str() {
+                    action::START if capture.is_some() => {
+                        resp = teasup_protocol::response(&env.request_id, -1, "busy", vec![])
+                    }
+                    action::START => start = monitor::Options::parse(&payload).ok(),
+                    action::STOP => {
+                        capture.take();
+                    }
+                    _ => {
+                        resp = teasup_protocol::response(
+                            &env.request_id,
+                            -1,
+                            "unsupported capture action",
+                            vec![],
+                        )
+                    }
+                }
             }
-        };
-        let env = match frame.body {
-            Some(teasup_protocol::pb::ipc_frame::Body::Envelope(e)) => e,
-            _ => continue,
-        };
-        let payload = match &env.body {
-            Some(teasup_protocol::pb::envelope::Body::Request(r)) => r.payload.clone(),
-            _ => Vec::new(),
-        };
-        let resp = dispatch(&env, &payload);
-        let reply = IpcFrame {
-            seq: frame.seq + 1,
-            body: Some(teasup_protocol::pb::ipc_frame::Body::Envelope(resp)),
-        };
-        send_frame(&mut stream, &reply).await?;
-    }
+            let reply = IpcFrame {
+                seq: frame.seq + 1,
+                body: Some(teasup_protocol::pb::ipc_frame::Body::Envelope(resp)),
+            };
+            tx.send(reply).await.map_err(|_| invalid("writer closed"))?;
+            if let Some(opts) = start {
+                capture = Some(monitor::spawn(opts, tx.clone()));
+            }
+        }
+    };
+    let output = async {
+        while let Some(frame) = rx.recv().await {
+            send_frame(&mut writer, &frame).await?;
+            if frame.body.is_none() {
+                return Err(invalid("capture failed"));
+            }
+        }
+        Ok(())
+    };
+    tokio::select! { r=commands=>r,r=output=>r }
 }
 
 /// Convenience error constructor for tests/hosts.

@@ -253,3 +253,20 @@ fn err(msg: String) -> teasup_common::Error {
 pub fn tls_identity(id: &Identity) -> Result<TlsIdentity> {
     TlsIdentity::from_identity(id)
 }
+
+/// Open a unidirectional media stream and send an encoded frame packet.
+pub async fn send_media_once(conn: &quinn::Connection, payload: &[u8], max: usize) -> Result<()> {
+    let mut send = conn.open_uni().await.map_err(|e| err(format!("open_uni: {e}")))?;
+    framing::write_frame(&mut send, payload, max).await?;
+    send.finish().map_err(|e| err(format!("finish: {e}")))?;
+    Ok(())
+}
+
+/// Accept the next unidirectional media stream and read one frame packet.
+pub async fn recv_media_once(conn: &quinn::Connection, max: usize) -> Result<Vec<u8>> {
+    let mut recv = conn
+        .accept_uni()
+        .await
+        .map_err(|e| err(format!("accept_uni: {e}")))?;
+    framing::read_frame(&mut recv, max).await
+}

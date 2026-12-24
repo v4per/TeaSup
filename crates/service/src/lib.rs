@@ -66,6 +66,10 @@ fn decode(bytes: &[u8]) -> Result<Envelope> {
 
 /// Serve one QUIC connection: read request envelopes and write responses.
 pub async fn serve_connection(conn: quinn::Connection) {
+    serve(conn, None).await
+}
+
+async fn serve(conn: quinn::Connection, session: Option<u32>) {
     while let Ok((mut send, mut recv)) = conn.accept_bi().await {
         {
             let conn2 = conn.clone();
@@ -82,19 +86,43 @@ pub async fn serve_connection(conn: quinn::Connection) {
                     Some(teasup_protocol::pb::envelope::Body::Request(r)) => r.payload.clone(),
                     _ => Vec::new(),
                 };
+                if let Some(sid) = session {
+                    if env.module == module::CAPTURE
+                        && env.action == action::START
+                        && matches!(env.body, Some(teasup_protocol::pb::envelope::Body::Request(_)))
+                    {
+                        monitor::relay(conn2, send, env, sid).await;
+                        return;
+                    }
+                }
                 let resp = dispatch(&env, &payload);
                 if let Ok(out) = encode(&resp) {
                     let _ = framing::write_frame(&mut send, &out, CONTROL_MAX).await;
                     let _ = send.finish();
                 }
             });
-            let _ = conn2;
         }
     }
 }
 
 /// Run the QUIC service loop until the process is terminated.
 pub async fn run(cfg: ServiceConfig) -> Result<()> {
+    listen(cfg, None).await
+}
+
+mod monitor;
+pub async fn run_interactive(cfg: ServiceConfig) -> Result<()> {
+    let mut sid = 0;
+    // SAFETY: sid points to a live u32 for the duration of this synchronous call.
+    unsafe { windows::Win32::System::RemoteDesktop::ProcessIdToSessionId(std::process::id(), &mut sid) }
+        .map_err(|e| Error::Internal(e.to_string()))?;
+    if sid == 0 {
+        return Err(Error::InvalidInput("monitor requires interactive session".into()));
+    }
+    listen(cfg, Some(sid)).await
+}
+
+async fn listen(cfg: ServiceConfig, session: Option<u32>) -> Result<()> {
     let (service_id, master_id) = load_identities(&cfg.keys_dir)?;
     let service_tls = TlsIdentity::from_identity(&service_id)?;
     let master_tls = TlsIdentity::from_identity(&master_id)?;
@@ -105,7 +133,7 @@ pub async fn run(cfg: ServiceConfig) -> Result<()> {
     while let Some(incoming) = ep.accept().await {
         if let Ok(conn) = incoming.await {
             tracing::info!(peer = %conn.remote_address(), "client connected");
-            tokio::spawn(serve_connection(conn));
+            tokio::spawn(serve(conn, session));
         }
     }
     Ok(())

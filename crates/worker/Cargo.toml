@@ -14,3 +14,6 @@ teasup-ipc.workspace = true
 tokio.workspace = true
 prost.workspace = true
 anyhow = "1"
+
+teasup-capture = { path = "../capture" }
+teasup-video = { path = "../video" }

@@ -1,0 +1,112 @@
+use super::*;
+use std::process::Stdio;
+use teasup_ipc::{pipe, pipe_name, recv_frame, recv_output, send_frame};
+use teasup_protocol::{
+    pb::{envelope, ipc_frame::Body},
+    IpcFrame,
+};
+use tokio::{
+    io::AsyncWriteExt,
+    process::Command,
+    sync::Semaphore,
+    time::{timeout, Duration},
+};
+use uuid::Uuid;
+
+static SLOT: Semaphore = Semaphore::const_new(1);
+
+async fn start(
+    env: &Envelope,
+    sid: u32,
+) -> anyhow::Result<(
+    tokio::process::Child,
+    tokio::net::windows::named_pipe::NamedPipeServer,
+    Envelope,
+)> {
+    let name = pipe_name(sid, &Uuid::new_v4().to_string());
+    let token = Uuid::new_v4().to_string();
+    let mut server = pipe::create_server(&name)?;
+    let mut child = Command::new(std::env::current_exe()?.with_file_name("teasup-worker.exe"))
+        .args(["--session-id", &sid.to_string(), "--pipe", &name])
+        .stdin(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(format!("{token}\n").as_bytes())
+        .await?;
+    pipe::accept(&server).await?;
+    let Some(Body::Envelope(hello)) = recv_frame(&mut server).await?.body else {
+        anyhow::bail!("missing hello")
+    };
+    anyhow::ensure!(
+        hello.module == module::SYSTEM
+            && hello.action == action::HELLO
+            && hello.meta.get("session_id") == Some(&sid.to_string())
+            && matches!(hello.body,Some(envelope::Body::Request(ref r)) if r.payload==token.as_bytes()),
+        "invalid worker"
+    );
+    send_frame(
+        &mut server,
+        &IpcFrame {
+            seq: 1,
+            body: Some(Body::Envelope(env.clone())),
+        },
+    )
+    .await?;
+    let Some(Body::Envelope(reply)) = recv_frame(&mut server).await?.body else {
+        anyhow::bail!("missing response")
+    };
+    anyhow::ensure!(reply.request_id == env.request_id, "wrong response");
+    Ok((child, server, reply))
+}
+
+pub async fn relay(conn: quinn::Connection, mut send: quinn::SendStream, env: Envelope, sid: u32) {
+    let stream = async {
+        let permit = SLOT.try_acquire();
+        let startup = if permit.is_ok() {
+            match timeout(Duration::from_secs(8), start(&env, sid)).await {
+                Ok(Ok(v)) => Some(v),
+                err => {
+                    tracing::warn!("monitor worker startup failed: {:?}", err.err());
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let Some((_child, mut pipe, reply)) = startup else {
+            let msg = if permit.is_err() {
+                "monitor busy"
+            } else {
+                "worker unavailable"
+            };
+            let error = teasup_protocol::response(&env.request_id, -1, msg, vec![]);
+            framing::write_frame(&mut send, &encode(&error)?, CONTROL_MAX).await?;
+            let _ = send.finish();
+            return Ok::<(), Error>(());
+        };
+        framing::write_frame(&mut send, &encode(&reply)?, CONTROL_MAX).await?;
+        let _ = send.finish();
+        if !matches!(reply.body,Some(envelope::Body::Response(r)) if r.code==0) {
+            return Ok(());
+        }
+        loop {
+            let Some(Body::Media(media)) = recv_output(&mut pipe).await?.body else {
+                return Err(Error::Internal("worker stopped".into()));
+            };
+            teasup_transport::send_media_once(
+                &conn,
+                &media.encode_to_vec(),
+                teasup_common::limits::MEDIA_MAX,
+            )
+            .await?;
+        }
+    };
+    tokio::select! {
+        _=conn.closed()=>{},
+        result=stream=>if let Err(e)=result {tracing::warn!("monitor: {e}");conn.close(1u32.into(),b"monitor failed");}
+    }
+}

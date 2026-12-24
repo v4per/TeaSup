@@ -26,8 +26,8 @@ fn dispatch_rejects_host_module() {
 
 #[test]
 fn dispatch_accepts_capture_start() {
-    let env = teasup_protocol::request(module::CAPTURE, action::START, b"".to_vec());
-    let resp = dispatch(&env, b"");
+    let env = teasup_protocol::request(module::CAPTURE, action::START, b"s|MONITOR|320|3".to_vec());
+    let resp = dispatch(&env, b"s|MONITOR|320|3");
     match resp.body {
         Some(teasup_protocol::pb::envelope::Body::Response(r)) => {
             assert_eq!(r.code, 0);
@@ -91,7 +91,7 @@ async fn worker_serve_handshake_and_request() {
     assert_eq!(env.meta.get("session_id").map(String::as_str), Some("1"));
 
     // 2. send capture.start request
-    let req = teasup_protocol::request(module::CAPTURE, action::START, b"".to_vec());
+    let req = teasup_protocol::request(module::CAPTURE, action::START, b"s|MONITOR|320|3".to_vec());
     let bytes = req.encode_to_vec();
     let frame = teasup_protocol::IpcFrame {
         seq: 1,

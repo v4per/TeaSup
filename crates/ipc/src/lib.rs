@@ -38,7 +38,12 @@ pub fn decode_ipc(bytes: &[u8]) -> Result<IpcFrame> {
 /// Write an `IpcFrame` over an async stream (length-prefixed).
 pub async fn send_frame<W: AsyncWrite + Unpin>(w: &mut W, frame: &IpcFrame) -> Result<()> {
     let bytes = encode_ipc(frame)?;
-    write_frame(w, &bytes, PIPE_FRAME_MAX)
+    let max = if matches!(frame.body, Some(teasup_protocol::pb::ipc_frame::Body::Media(_))) {
+        teasup_common::limits::MEDIA_MAX
+    } else {
+        PIPE_FRAME_MAX
+    };
+    write_frame(w, &bytes, max)
         .await
         .map_err(|e| Error::Ipc(e.to_string()))
 }
@@ -49,6 +54,20 @@ pub async fn recv_frame<R: AsyncRead + Unpin>(r: &mut R) -> Result<IpcFrame> {
         .await
         .map_err(|e| Error::Ipc(e.to_string()))?;
     decode_ipc(&bytes)
+}
+
+/// Only the service receiving worker output needs the larger media limit.
+pub async fn recv_output<R: AsyncRead + Unpin>(r: &mut R) -> Result<IpcFrame> {
+    let bytes = read_frame(r, teasup_common::limits::MEDIA_MAX)
+        .await
+        .map_err(|e| Error::Ipc(e.to_string()))?;
+    let frame = decode_ipc(&bytes)?;
+    if bytes.len() > PIPE_FRAME_MAX
+        && !matches!(frame.body, Some(teasup_protocol::pb::ipc_frame::Body::Media(_)))
+    {
+        return Err(Error::Ipc("oversized control".into()));
+    }
+    Ok(frame)
 }
 
 #[cfg(windows)]

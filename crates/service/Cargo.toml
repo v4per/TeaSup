@@ -20,6 +20,10 @@ tracing-subscriber.workspace = true
 anyhow = "1"
 windows-service = { workspace = true, optional = true }
 
+teasup-ipc.workspace = true
+uuid.workspace = true
+windows = { version = "0.62", features = ["Win32_System_RemoteDesktop"] }
+
 [features]
 service = ["windows-service"]
 
