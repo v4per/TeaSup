@@ -576,6 +576,184 @@ async fn exec_agents(
     Ok(rows)
 }
 
+#[derive(serde::Serialize)]
+struct TrafficAppRow {
+    app: String,
+    bytes_in: u64,
+    bytes_out: u64,
+    connections: u32,
+}
+
+#[derive(serde::Serialize)]
+struct TrafficSiteRow {
+    domain: String,
+    remote_ip: String,
+    bytes_in: u64,
+    bytes_out: u64,
+    connections: u32,
+}
+
+#[derive(serde::Serialize)]
+struct TrafficRow {
+    id: String,
+    name: String,
+    ok: bool,
+    message: String,
+    ts_ms: u64,
+    total_in: u64,
+    total_out: u64,
+    connections: u32,
+    apps: Vec<TrafficAppRow>,
+    sites: Vec<TrafficSiteRow>,
+}
+
+fn traffic_fail(id: String, name: String, message: String) -> TrafficRow {
+    TrafficRow {
+        id,
+        name,
+        ok: false,
+        message,
+        ts_ms: 0,
+        total_in: 0,
+        total_out: 0,
+        connections: 0,
+        apps: Vec::new(),
+        sites: Vec::new(),
+    }
+}
+
+fn traffic_row(id: String, name: String, report: teasup_protocol::TrafficReport) -> TrafficRow {
+    TrafficRow {
+        id,
+        name,
+        ok: true,
+        message: String::new(),
+        ts_ms: report.ts_ms,
+        total_in: report.total_in,
+        total_out: report.total_out,
+        connections: report.connections,
+        apps: report
+            .apps
+            .into_iter()
+            .map(|a| TrafficAppRow {
+                app: a.app,
+                bytes_in: a.bytes_in,
+                bytes_out: a.bytes_out,
+                connections: a.connections,
+            })
+            .collect(),
+        sites: report
+            .sites
+            .into_iter()
+            .map(|s| TrafficSiteRow {
+                domain: s.domain,
+                remote_ip: s.remote_ip,
+                bytes_in: s.bytes_in,
+                bytes_out: s.bytes_out,
+                connections: s.connections,
+            })
+            .collect(),
+    }
+}
+
+async fn traffic_for_agents(
+    core: Arc<MasterCore>,
+    ids: Vec<String>,
+    top_n: Option<u32>,
+    clear: bool,
+) -> Result<Vec<TrafficRow>, String> {
+    let mut set = tokio::task::JoinSet::new();
+    for id in ids {
+        let core = core.clone();
+        set.spawn(async move {
+            let Some(agent) = core.get_agent(&id).await else {
+                return traffic_fail(id, String::new(), "unknown agent".into());
+            };
+            let name = agent.name.clone();
+            let addr = match tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                MasterCore::resolve_agent(&agent),
+            )
+            .await
+            {
+                Ok(Ok(a)) => a,
+                Ok(Err(e)) => return traffic_fail(id, name, e.to_string()),
+                Err(_) => return traffic_fail(id, name, "resolve timeout".into()),
+            };
+            let conn =
+                match tokio::time::timeout(std::time::Duration::from_secs(10), core.connection(&id, addr))
+                    .await
+                {
+                    Ok(Ok(c)) => c,
+                    Ok(Err(e)) => return traffic_fail(id, name, e.to_string()),
+                    Err(_) => return traffic_fail(id, name, "connect timeout".into()),
+                };
+            let call = async {
+                if clear {
+                    teasup_master_core::traffic_clear(&conn).await
+                } else {
+                    teasup_master_core::traffic_snapshot(&conn, top_n).await
+                }
+            };
+            match tokio::time::timeout(std::time::Duration::from_secs(15), call).await {
+                Ok(Ok(report)) => traffic_row(id, name, report),
+                Ok(Err(e)) => traffic_fail(id, name, e.to_string()),
+                Err(_) => traffic_fail(id, name, "traffic timeout".into()),
+            }
+        });
+    }
+    let mut rows = Vec::new();
+    while let Some(joined) = set.join_next().await {
+        match joined {
+            Ok(row) => rows.push(row),
+            Err(e) => return Err(format!("traffic task failed: {e}")),
+        }
+    }
+    rows.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+    Ok(rows)
+}
+
+#[tauri::command]
+async fn traffic_snapshot(
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+    top_n: Option<u32>,
+) -> Result<Vec<TrafficRow>, String> {
+    traffic_for_agents(state.core.clone(), ids, top_n, false).await
+}
+
+#[tauri::command]
+async fn traffic_clear(state: State<'_, AppState>, ids: Vec<String>) -> Result<Vec<TrafficRow>, String> {
+    traffic_for_agents(state.core.clone(), ids, None, true).await
+}
+
+#[tauri::command]
+async fn network_domain(
+    state: State<'_, AppState>,
+    id: String,
+    action: String,
+    domain: String,
+) -> Result<(), String> {
+    let agent = state.core.get_agent(&id).await.ok_or("unknown agent")?;
+    let addr = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        MasterCore::resolve_agent(&agent),
+    )
+    .await
+    .map_err(|_| "resolve timeout")?
+    .map_err(|e| e.to_string())?;
+    let conn = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        state.core.connection(&id, addr),
+    )
+    .await
+    .map_err(|_| "connect timeout")?
+    .map_err(|e| e.to_string())?;
+    teasup_master_core::network_domain(&conn, &action, &domain)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 fn main() {
     let keys_dir = std::env::var("TEASUP_MASTER_KEYS")
         .map(std::path::PathBuf::from)
@@ -607,6 +785,9 @@ fn main() {
             terminal_resize,
             terminal_close,
             exec_agents,
+            traffic_snapshot,
+            traffic_clear,
+            network_domain,
             list_agents,
             add_agent,
             remove_agent,

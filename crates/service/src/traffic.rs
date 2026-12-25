@@ -352,7 +352,11 @@ mod collect {
         for row in rows::<MIB_TCPROW_OWNER_PID>(&tcp_table(AF_INET.0 as u32)) {
             let remote = Ipv4Addr::from(row.dwRemoteAddr.to_ne_bytes());
             let remote_port = u16::from_be((row.dwRemotePort & 0xffff) as u16);
-            if remote.is_unspecified() || remote_port == 0 || row.dwState == TCP_LISTEN {
+            if remote.is_unspecified()
+                || remote.is_loopback()
+                || remote_port == 0
+                || row.dwState == TCP_LISTEN
+            {
                 continue;
             }
             let key = EstatsKey {
@@ -376,7 +380,11 @@ mod collect {
         for row in rows::<MIB_TCP6ROW_OWNER_PID>(&tcp_table(AF_INET6.0 as u32)) {
             let remote = Ipv6Addr::from(row.ucRemoteAddr);
             let remote_port = u16::from_be((row.dwRemotePort & 0xffff) as u16);
-            if remote.is_unspecified() || remote_port == 0 || row.dwState == TCP_LISTEN {
+            if remote.is_unspecified()
+                || remote.is_loopback()
+                || remote_port == 0
+                || row.dwState == TCP_LISTEN
+            {
                 continue;
             }
             out.push(RawConn {
@@ -509,6 +517,15 @@ async fn watch(conn: &quinn::Connection, payload: &[u8], master: &str, host: &Ho
     Ok(sample().await.encode_to_vec())
 }
 
+async fn snapshot(payload: &[u8]) -> Result<Vec<u8>> {
+    if !payload.is_empty() {
+        let req = TrafficWatch::decode(payload)
+            .map_err(|e| Error::InvalidInput(format!("traffic.snapshot: {e}")))?;
+        shared().lock().await.top_n = normalize_watch(0, req.top_n).1;
+    }
+    Ok(sample().await.encode_to_vec())
+}
+
 async fn history() -> Result<Vec<u8>> {
     let mut reports: Vec<TrafficReport> = shared().lock().await.history.iter().cloned().collect();
     loop {
@@ -549,7 +566,7 @@ pub async fn dispatch(
     }
     let result: Result<Vec<u8>> = match env.action.as_str() {
         action::WATCH => watch(conn, payload, master, host).await,
-        action::SNAPSHOT => Ok(sample().await.encode_to_vec()),
+        action::SNAPSHOT => snapshot(payload).await,
         action::CLEAR => clear(master, host).await,
         action::HISTORY => history().await,
         _ => return reply(env, -1, "unsupported traffic action", vec![]),

@@ -23,8 +23,8 @@ use teasup_common::{
 };
 use teasup_crypto::{store, Identity, TlsIdentity};
 use teasup_protocol::{
-    action, module, Envelope, MediaFrame, TerminalData, TerminalExec, TerminalExecResult, TerminalFrame,
-    TerminalOpen, TerminalResize,
+    action, module, Envelope, MediaFrame, NetworkDomain, TerminalData, TerminalExec, TerminalExecResult,
+    TerminalFrame, TerminalOpen, TerminalResize, TrafficHistory, TrafficReport, TrafficWatch,
 };
 use teasup_transport::{client_endpoint, connect, framing};
 
@@ -208,6 +208,48 @@ pub async fn unlock_input(conn: &quinn::Connection) -> Result<String> {
 pub async fn input_lock_state(conn: &quinn::Connection) -> Result<String> {
     let payload = command(conn, module::INPUT, action::STATE, Vec::new()).await?;
     Ok(String::from_utf8_lossy(&payload).into_owned())
+}
+
+/// Request a traffic snapshot from an agent; `top_n` overrides the row cut-off.
+pub async fn traffic_snapshot(conn: &quinn::Connection, top_n: Option<u32>) -> Result<TrafficReport> {
+    let payload = match top_n {
+        Some(top_n) => TrafficWatch {
+            interval_ms: 0,
+            top_n,
+        }
+        .encode_to_vec(),
+        None => Vec::new(),
+    };
+    let bytes = command(conn, module::TRAFFIC, action::SNAPSHOT, payload).await?;
+    TrafficReport::decode(bytes.as_slice()).map_err(|e| Error::Protocol(format!("traffic report: {e}")))
+}
+
+/// Reset the agent's traffic counters/history and return a fresh report.
+pub async fn traffic_clear(conn: &quinn::Connection) -> Result<TrafficReport> {
+    let bytes = command(conn, module::TRAFFIC, action::CLEAR, Vec::new()).await?;
+    TrafficReport::decode(bytes.as_slice()).map_err(|e| Error::Protocol(format!("traffic report: {e}")))
+}
+
+/// Recent traffic reports stored by the agent (oldest first).
+pub async fn traffic_history(conn: &quinn::Connection) -> Result<Vec<TrafficReport>> {
+    let bytes = command(conn, module::TRAFFIC, action::HISTORY, Vec::new()).await?;
+    let history = TrafficHistory::decode(bytes.as_slice())
+        .map_err(|e| Error::Protocol(format!("traffic history: {e}")))?;
+    Ok(history.reports)
+}
+
+/// Add or remove a domain from the agent's block list (`network.block_domain` /
+/// `network.unblock_domain`). The service rejects changes while T16 is gated.
+pub async fn network_domain(conn: &quinn::Connection, action_name: &str, domain: &str) -> Result<()> {
+    if !matches!(action_name, action::BLOCK_DOMAIN | action::UNBLOCK_DOMAIN) {
+        return Err(Error::InvalidInput("network domain: bad action".into()));
+    }
+    let payload = NetworkDomain {
+        domain: domain.to_string(),
+    }
+    .encode_to_vec();
+    command(conn, module::NETWORK, action_name, payload).await?;
+    Ok(())
 }
 
 /// Send one `terminal.*` request that carries a session id in `meta["id"]`.

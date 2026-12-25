@@ -19,8 +19,16 @@
     .ok { color:#4caf50; } .fail { color:#f44336; }
     dialog { width:min(860px, 92vw); border:1px solid #333; border-radius:8px; background:#151515; color:#eee; }
     dialog::backdrop { background:rgba(0,0,0,.6); }
-    #exec-agents { display:flex; flex-wrap:wrap; gap:8px 16px; max-height:140px; overflow:auto; border:1px solid #333; border-radius:6px; padding:8px; margin:10px 0; }
-    #exec-agents label { display:flex; align-items:center; gap:6px; font-size:13px; }
+    #exec-agents, #traffic-agents { display:flex; flex-wrap:wrap; gap:8px 16px; max-height:140px; overflow:auto; border:1px solid #333; border-radius:6px; padding:8px; margin:10px 0; }
+    #exec-agents label, #traffic-agents label { display:flex; align-items:center; gap:6px; font-size:13px; }
+    #traffic-result { max-height:56vh; overflow:auto; }
+    .traffic-agent { border:1px solid #333; border-radius:6px; padding:8px; margin:10px 0; }
+    .traffic-agent h3 { margin:0 0 4px; font-size:14px; }
+    .traffic-agent table { width:100%; border-collapse:collapse; font-size:12px; margin:6px 0 10px; }
+    .traffic-agent caption { text-align:left; font-weight:600; padding:4px 0; color:#ccc; }
+    .traffic-agent th, .traffic-agent td { border-bottom:1px solid #2a2a2a; padding:4px 6px; text-align:left; }
+    .traffic-agent td.num { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
+    .traffic-agent td button { padding:4px 8px; font-size:12px; }
     #exec-script { width:100%; min-height:80px; font-family:monospace; }
     .row { display:flex; gap:12px; align-items:center; flex-wrap:wrap; margin:8px 0; }
     #exec-result { width:100%; border-collapse:collapse; margin-top:12px; font-size:12px; }
@@ -37,6 +45,7 @@
     <button id="discover">Discover LAN</button>
     <button id="refresh">Refresh</button>
     <button id="exec-open">Команда на ПК</button>
+    <button id="traffic-open">Трафик</button>
     <button id="settings">Настройки</button>
   </header>
   <div id="agents"></div>
@@ -64,6 +73,21 @@
       <thead><tr><th>ПК</th><th>Код</th><th>Вывод</th></tr></thead>
       <tbody></tbody>
     </table>
+  </dialog>
+
+  <dialog id="traffic">
+    <h2>Трафик</h2>
+    <div class="row">
+      <label>Топ <input id="traffic-top" type="number" min="1" max="100" value="20" style="width:5em" /></label>
+      <label><input id="traffic-auto" type="checkbox" checked /> Автообновление (2 с)</label>
+      <button id="traffic-refresh" type="button">Обновить</button>
+      <button id="traffic-clear" type="button">Очистить счётчики</button>
+      <button id="traffic-all" type="button">Выбрать все</button>
+      <button id="traffic-close" type="button">Закрыть</button>
+      <span id="traffic-status" class="muted" role="status" aria-live="polite"></span>
+    </div>
+    <fieldset id="traffic-agents"><legend>Компьютеры</legend></fieldset>
+    <div id="traffic-result"></div>
   </dialog>
 
   <script type="module" src="./main.js"></script>

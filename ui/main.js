@@ -227,5 +227,183 @@ byId("exec-run").onclick = async () => {
   }
 };
 
+const trafficDialog = byId("traffic");
+const trafficStatus = byId("traffic-status");
+let trafficBusy = false;
+let trafficTimer;
+
+function trafficSetStatus(text, cls = "muted") {
+  trafficStatus.textContent = text;
+  trafficStatus.className = cls;
+}
+
+function fmtBytes(n) {
+  if (n < 1024) return n + " Б";
+  const units = ["КБ", "МБ", "ГБ", "ТБ"];
+  let v = n, i = -1;
+  do { v /= 1024; i++; } while (v >= 1024 && i < units.length - 1);
+  return (v >= 100 ? v.toFixed(0) : v.toFixed(1)) + " " + units[i];
+}
+
+function trafficTable(caption, headers) {
+  const table = document.createElement("table");
+  const cap = document.createElement("caption");
+  cap.textContent = caption;
+  const thead = document.createElement("thead");
+  const htr = document.createElement("tr");
+  for (const h of headers) {
+    const th = document.createElement("th");
+    th.textContent = h;
+    htr.append(th);
+  }
+  thead.append(htr);
+  const tbody = document.createElement("tbody");
+  table.append(cap, thead, tbody);
+  return { table, tbody };
+}
+
+function trafficCells(tr, values, numericFrom = 1) {
+  values.forEach((value, i) => {
+    const td = document.createElement("td");
+    td.textContent = value;
+    if (i >= numericFrom) td.className = "num";
+    tr.append(td);
+  });
+}
+
+function attachDomainButton(cell, agentId, site) {
+  if (!site.domain) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.textContent = "Заблокировать";
+  btn.onclick = async () => {
+    const unblock = btn.dataset.blocked === "1";
+    btn.disabled = true;
+    try {
+      await invoke("network_domain", {
+        id: agentId,
+        action: unblock ? "unblock_domain" : "block_domain",
+        domain: site.domain,
+      });
+      btn.dataset.blocked = unblock ? "0" : "1";
+      btn.textContent = unblock ? "Заблокировать" : "Разблокировать";
+      trafficSetStatus(`${unblock ? "Домен разблокирован" : "Домен заблокирован"}: ${site.domain}`);
+    } catch (e) {
+      trafficSetStatus(String(e), "fail");
+    } finally {
+      btn.disabled = false;
+    }
+  };
+  cell.append(btn);
+}
+
+function renderTraffic(rows) {
+  byId("traffic-result").replaceChildren(...rows.map(row => {
+    const box = document.createElement("section");
+    box.className = "traffic-agent";
+    const title = document.createElement("h3");
+    title.textContent = `${row.name || row.id} · ↓ ${fmtBytes(row.total_in)} ↑ ${fmtBytes(row.total_out)} · соединений ${row.connections}`;
+    box.append(title);
+    if (!row.ok) {
+      const err = document.createElement("div");
+      err.className = "fail";
+      err.textContent = row.message;
+      box.append(err);
+      return box;
+    }
+    const apps = trafficTable("Приложения", ["Приложение", "Получено", "Отправлено", "Соединений"]);
+    for (const a of row.apps) {
+      const tr = document.createElement("tr");
+      trafficCells(tr, [a.app, fmtBytes(a.bytes_in), fmtBytes(a.bytes_out), String(a.connections)]);
+      apps.tbody.append(tr);
+    }
+    const sites = trafficTable("Сайты", ["Сайт", "IP", "Получено", "Отправлено", "Соединений", ""]);
+    for (const site of row.sites) {
+      const tr = document.createElement("tr");
+      trafficCells(tr, [
+        site.domain || "—",
+        site.remote_ip,
+        fmtBytes(site.bytes_in),
+        fmtBytes(site.bytes_out),
+        String(site.connections),
+      ], 2);
+      const actionCell = document.createElement("td");
+      attachDomainButton(actionCell, row.id, site);
+      tr.append(actionCell);
+      sites.tbody.append(tr);
+    }
+    box.append(apps.table, sites.table);
+    return box;
+  }));
+}
+
+async function loadTraffic(clear) {
+  const ids = [...byId("traffic-agents").querySelectorAll("input:checked")].map(b => b.value);
+  if (!ids.length) {
+    byId("traffic-result").replaceChildren();
+    return trafficSetStatus("Выберите хотя бы один компьютер", "fail");
+  }
+  if (trafficBusy) return;
+  trafficBusy = true;
+  try {
+    const rows = clear
+      ? await invoke("traffic_clear", { ids })
+      : await invoke("traffic_snapshot", { ids, topN: Number(byId("traffic-top").value) || 20 });
+    renderTraffic(rows);
+    const ok = rows.filter(r => r.ok).length;
+    trafficSetStatus(
+      `${clear ? "Счётчики очищены" : "Обновлено"}: ПК ${ok} из ${rows.length}`,
+      ok === rows.length ? "muted" : "fail",
+    );
+  } catch (e) {
+    trafficSetStatus(String(e), "fail");
+  } finally {
+    trafficBusy = false;
+  }
+}
+
+function trafficAuto() {
+  clearInterval(trafficTimer);
+  trafficTimer = undefined;
+  if (trafficDialog.open && byId("traffic-auto").checked) {
+    trafficTimer = setInterval(() => loadTraffic(false), 2000);
+  }
+}
+
+byId("traffic-open").onclick = async () => {
+  const list = await invoke("list_agents");
+  const box = byId("traffic-agents");
+  box.replaceChildren(...list.map(agent => {
+    const label = document.createElement("label");
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.value = agent.id;
+    cb.checked = true;
+    label.append(cb, document.createTextNode(agent.name));
+    return label;
+  }));
+  byId("traffic-result").replaceChildren();
+  trafficSetStatus(
+    list.length ? "" : "Список ПК пуст — добавьте компьютеры в настройках",
+    list.length ? "muted" : "fail",
+  );
+  trafficDialog.showModal();
+  trafficAuto();
+  if (list.length) loadTraffic(false);
+};
+byId("traffic-refresh").onclick = () => loadTraffic(false);
+byId("traffic-clear").onclick = () => loadTraffic(true);
+byId("traffic-close").onclick = () => trafficDialog.close();
+byId("traffic-auto").onchange = trafficAuto;
+trafficDialog.addEventListener("close", () => {
+  clearInterval(trafficTimer);
+  trafficTimer = undefined;
+});
+byId("traffic-all").onclick = () => {
+  const boxes = [...byId("traffic-agents").querySelectorAll("input")];
+  const selectAll = boxes.some(b => !b.checked);
+  for (const b of boxes) b.checked = selectAll;
+};
+
 invoke("master_fingerprint").then(fp => { byId("fp").textContent = fp; });
 refresh();

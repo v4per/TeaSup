@@ -11,7 +11,7 @@ use teasup_transport::{client_endpoint, connect, framing};
 
 fn usage() {
     eprintln!(
-        "usage:\n  teasup-cli keygen <name> --dir <dir>        generate identity+self-signed cert\n  teasup-cli whoami <name> --dir <dir>        print identity fingerprint\n  teasup-cli ping <addr> --keys-dir <dir> [--service <name>] [--master <name>]\n  teasup-cli monitors <addr> --keys-dir <dir>  list agent monitors (index|width|height|x|y|primary|name)\n  teasup-cli preview <addr> --keys-dir <dir> [--mode MONITOR|CONTROL] [--monitor N] [--width 480] [--fps 3] [--frames 3]\n  teasup-cli exec <addr> --keys-dir <dir> [--shell powershell|cmd] [--timeout 60] <script…>\n"
+        "usage:\n  teasup-cli keygen <name> --dir <dir>        generate identity+self-signed cert\n  teasup-cli whoami <name> --dir <dir>        print identity fingerprint\n  teasup-cli ping <addr> --keys-dir <dir> [--service <name>] [--master <name>]\n  teasup-cli monitors <addr> --keys-dir <dir>  list agent monitors (index|width|height|x|y|primary|name)\n  teasup-cli preview <addr> --keys-dir <dir> [--mode MONITOR|CONTROL] [--monitor N] [--width 480] [--fps 3] [--frames 3]\n  teasup-cli exec <addr> --keys-dir <dir> [--shell powershell|cmd] [--timeout 60] <script…>\n  teasup-cli traffic <addr> --keys-dir <dir> [--top N] [--clear] [--history]\n"
     );
 }
 
@@ -121,12 +121,71 @@ async fn main() -> anyhow::Result<()> {
                 1
             });
         }
+        "traffic" => {
+            let (_ep, conn) = connect_agent(&args).await?;
+            if args.iter().any(|a| a == "--history") {
+                let resp = request(
+                    &conn,
+                    teasup_protocol::request(module::TRAFFIC, action::HISTORY, Vec::new()),
+                )
+                .await?;
+                let history = teasup_protocol::TrafficHistory::decode(response_payload(resp)?.as_slice())?;
+                for report in &history.reports {
+                    print_traffic(report);
+                }
+            } else {
+                let top = flag_num::<u32>(&args, "--top")?.unwrap_or(0);
+                let (act, payload) = if args.iter().any(|a| a == "--clear") {
+                    (action::CLEAR, Vec::new())
+                } else if top > 0 {
+                    (
+                        action::SNAPSHOT,
+                        teasup_protocol::TrafficWatch {
+                            interval_ms: 0,
+                            top_n: top,
+                        }
+                        .encode_to_vec(),
+                    )
+                } else {
+                    (action::SNAPSHOT, Vec::new())
+                };
+                let resp = request(&conn, teasup_protocol::request(module::TRAFFIC, act, payload)).await?;
+                let report = teasup_protocol::TrafficReport::decode(response_payload(resp)?.as_slice())?;
+                print_traffic(&report);
+            }
+        }
         other => {
             eprintln!("unknown command: {other}");
             usage();
         }
     }
     Ok(())
+}
+
+fn print_traffic(report: &teasup_protocol::TrafficReport) {
+    println!(
+        "ts={} connections={} total: in={} out={} watching={}",
+        report.ts_ms, report.connections, report.total_in, report.total_out, report.watching
+    );
+    println!("apps:");
+    for a in &report.apps {
+        println!(
+            "  {} in={} out={} conns={}",
+            a.app, a.bytes_in, a.bytes_out, a.connections
+        );
+    }
+    println!("sites:");
+    for s in &report.sites {
+        let name = if s.domain.is_empty() {
+            "-"
+        } else {
+            s.domain.as_str()
+        };
+        println!(
+            "  {} ({}) in={} out={} conns={}",
+            name, s.remote_ip, s.bytes_in, s.bytes_out, s.connections
+        );
+    }
 }
 
 fn flag(args: &[String], name: &str) -> Option<PathBuf> {

@@ -2,7 +2,7 @@
 
 ## Не выпущено
 
-- T17 traffic (служба): `traffic.watch/snapshot/clear/history` только для privileged-мастеров, протокол `traffic.proto`, агрегация приложений и сайтов (top-N) с кольцом истории и событиями `traffic.summary`. Счётчики байт — ESTATS для IPv4 TCP; UDP/IPv6 без байт, домены — из DNS-прокси T16 (пока gate закрыт, сайты показываются по IP). Интеграция в мастер, CLI и UI, а также проверка на стенде впереди.
+- T17 traffic (служба и интеграция): `traffic.watch/snapshot/clear/history` только для privileged-мастеров, протокол `traffic.proto`, агрегация приложений и сайтов (top-N) с кольцом истории и событиями `traffic.summary`. Счётчики байт — ESTATS для IPv4 TCP; UDP/IPv6 без байт, домены — из DNS-прокси T16 (пока gate закрыт, сайты показываются по IP). В мастере: команды Tauri `traffic_snapshot`/`traffic_clear`/`network_domain`, CLI `traffic`, окно «Трафик» с таблицами и кнопкой блокировки домена. Проверка на стенде впереди.
 
 ## 0.4.0
 
