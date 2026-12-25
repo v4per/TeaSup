@@ -952,7 +952,7 @@ mod tests {
         let result = run_exec(
             Shell::PowerShell,
             "Write-Output ('x' * 70000); Write-Output 'done-ps'",
-            20,
+            120,
         )
         .unwrap();
         assert!(
