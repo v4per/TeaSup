@@ -34,6 +34,116 @@ fn unimplemented_file_transfer_never_reports_success() {
 }
 
 #[test]
+fn classroom_without_session_never_reports_success() {
+    let env = teasup_protocol::request(module::CLASSROOM, action::REGISTER_PROMPT, vec![]);
+    assert!(matches!(dispatch(&env, &[]).body,
+        Some(teasup_protocol::pb::envelope::Body::Response(r)) if r.code == -1));
+}
+
+#[tokio::test]
+async fn classroom_state_is_validated_and_scoped_to_ipc_connection() {
+    use teasup_protocol::{
+        pb::{envelope::Body, ipc_frame},
+        ClassroomHelp, ClassroomName, ClassroomStatus, IpcFrame,
+    };
+    async fn call(
+        stream: &mut tokio::io::DuplexStream,
+        action_name: &str,
+        payload: Vec<u8>,
+    ) -> teasup_protocol::Response {
+        let env = teasup_protocol::request(module::CLASSROOM, action_name, payload);
+        teasup_ipc::send_frame(
+            stream,
+            &IpcFrame {
+                seq: 1,
+                body: Some(ipc_frame::Body::Envelope(env)),
+            },
+        )
+        .await
+        .unwrap();
+        let reply = teasup_ipc::recv_frame(stream).await.unwrap();
+        match reply.body.unwrap() {
+            ipc_frame::Body::Envelope(env) => match env.body.unwrap() {
+                Body::Response(response) => response,
+                _ => panic!("expected response"),
+            },
+            _ => panic!("expected envelope"),
+        }
+    }
+    async fn connection() -> (tokio::io::DuplexStream, tokio::task::JoinHandle<()>) {
+        let (client, worker) = tokio::io::duplex(8192);
+        let task = tokio::spawn(async move {
+            let cfg = WorkerConfig {
+                session_id: 1,
+                pipe: String::new(),
+                token: "test".into(),
+            };
+            serve_stream(worker, &cfg).await.unwrap();
+        });
+        (client, task)
+    }
+    let (mut client, task) = connection().await;
+    teasup_ipc::recv_frame(&mut client).await.unwrap();
+    let r = call(
+        &mut client,
+        action::REGISTER_SUBMIT,
+        ClassroomName {
+            name: " Иван Иванов ".into(),
+        }
+        .encode_to_vec(),
+    )
+    .await;
+    assert_eq!(
+        ClassroomStatus::decode(r.payload.as_slice())
+            .unwrap()
+            .display_name,
+        "Иван Иванов"
+    );
+    let r = call(
+        &mut client,
+        action::HELP_REQUEST,
+        ClassroomHelp {
+            text: "Помогите".into(),
+        }
+        .encode_to_vec(),
+    )
+    .await;
+    assert!(
+        ClassroomStatus::decode(r.payload.as_slice())
+            .unwrap()
+            .help_pending
+    );
+    assert_eq!(
+        call(
+            &mut client,
+            action::SET_DISPLAY_NAME,
+            ClassroomName { name: "\n".into() }.encode_to_vec()
+        )
+        .await
+        .code,
+        -1
+    );
+    assert_eq!(call(&mut client, action::REGISTER_PROMPT, vec![]).await.code, -1);
+    let r = call(&mut client, action::HELP_CLEAR, vec![]).await;
+    let status = ClassroomStatus::decode(r.payload.as_slice()).unwrap();
+    assert!(!status.help_pending);
+    assert_eq!(status.display_name, "Иван Иванов");
+    drop(client);
+    task.await.unwrap();
+    let (mut client, task) = connection().await;
+    teasup_ipc::recv_frame(&mut client).await.unwrap();
+    let r = call(&mut client, action::STATUS, vec![]).await;
+    assert_eq!(
+        ClassroomStatus::decode(r.payload.as_slice())
+            .unwrap()
+            .display_name,
+        ""
+    );
+    drop(client);
+    task.await.unwrap();
+}
+
+#[test]
 fn dispatch_accepts_capture_start() {
     let env = teasup_protocol::request(module::CAPTURE, action::START, b"s|MONITOR|320|3".to_vec());
     let resp = dispatch(&env, b"s|MONITOR|320|3");

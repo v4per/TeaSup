@@ -1,0 +1,10 @@
+syntax = "proto3";
+package teasup.v1;
+
+message ClassroomName { string name = 1; }
+message ClassroomHelp { string text = 1; }
+message ClassroomStatus {
+  string display_name = 1;
+  bool help_pending = 2;
+  string help_text = 3;
+}

@@ -124,6 +124,7 @@
   - Verify: unit `safeJoin`/SHA; ручной e2e; `cargo test -p mod-files`.
   - Files: `crates/modules/mod-files/src/*`, `crates/protocol`, `ui/src/Files*`.
 - [ ] **T19. classroom** — окно «Введите ФИО» (topmost, опц. lock_input), submit, кэш до logoff; отображение имени везде; «Поднять руку» (`help_request/help_clear`), бейдж/очередь/звук.
+  - Начато: типизированные сообщения и локальная модель на срок одного IPC-соединения; неподдерживаемые команды worker возвращают ошибку. Окно ученика, привязка состояния к WTS-сессии до logoff, маршрутизация service/master и UI учителя ещё не реализованы. Проверка SYSTEM и VM отложена пользователем до конца разработки.
   - Acceptance: ФИО вместо hostname во всех местах (миниатюры, чат, exec, файлы); запрос помощи виден/сбрасывается.
   - Verify: ручной e2e; `cargo test -p mod-classroom`.
   - Files: `crates/modules/mod-classroom/src/*`, `ui/src/Classroom*`.

@@ -12,6 +12,7 @@ fn main() {
         "proto/teasup/v1/terminal.proto",
         "proto/teasup/v1/network.proto",
         "proto/teasup/v1/traffic.proto",
+        "proto/teasup/v1/classroom.proto",
     ];
     let mut cfg = prost_build::Config::new();
     cfg.out_dir(&out_dir);

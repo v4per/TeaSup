@@ -1,6 +1,7 @@
 //! Session worker: connects to the privileged service over a named pipe and
 //! executes only the session-scoped modules on its allow-list.
 
+mod classroom;
 #[cfg(windows)]
 pub mod files;
 mod input;
@@ -78,6 +79,7 @@ pub fn dispatch(env: &Envelope, payload: &[u8]) -> Envelope {
             }
             (module::CAPTURE, _) => (-1, "unsupported capture action".into(), Vec::new()),
             (module::FILES, _) => (-1, "file transfer unavailable".into(), Vec::new()),
+            (module::CLASSROOM, _) => (-1, "classroom requires a session".into(), Vec::new()),
             (_, action::PING) => (0, "pong".into(), b"pong".to_vec()),
             _ => (0, "ok".into(), payload.to_vec()),
         }
@@ -142,6 +144,7 @@ where
     let (tx, mut rx) = tokio::sync::mpsc::channel::<IpcFrame>(1);
     let commands = async {
         let mut capture = None;
+        let mut classroom = classroom::Classroom::default();
         loop {
             let frame = match recv_frame(&mut reader).await {
                 Ok(f) => f,
@@ -158,7 +161,11 @@ where
                 Some(teasup_protocol::pb::envelope::Body::Request(r)) => r.payload.clone(),
                 _ => Vec::new(),
             };
-            let mut resp = dispatch(&env, &payload);
+            let mut resp = if env.module == module::CLASSROOM {
+                classroom.dispatch(&env, &payload)
+            } else {
+                dispatch(&env, &payload)
+            };
             let mut start = None;
             if env.module == module::CAPTURE {
                 match env.action.as_str() {
