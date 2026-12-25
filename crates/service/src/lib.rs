@@ -19,6 +19,7 @@ pub mod reconcile;
 pub mod secure_recovery_dir;
 pub mod session;
 mod terminal;
+mod traffic;
 
 pub struct ServiceConfig {
     pub listen: SocketAddr,
@@ -185,6 +186,13 @@ pub async fn serve_connection(
                 && matches!(env.body, Some(teasup_protocol::pb::envelope::Body::Request(_)))
             {
                 let resp = network::dispatch(&conn2, &env, &payload, &master_fp, &host).await;
+                send_reply(&mut send, &resp).await;
+                return;
+            }
+            if env.module == module::TRAFFIC
+                && matches!(env.body, Some(teasup_protocol::pb::envelope::Body::Request(_)))
+            {
+                let resp = traffic::dispatch(&conn2, &env, &payload, &master_fp, &host).await;
                 send_reply(&mut send, &resp).await;
                 return;
             }

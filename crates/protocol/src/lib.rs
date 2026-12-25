@@ -14,7 +14,7 @@ pub use pb::{
     Envelope, Event, FileBegin, FileChunk, FileEnd, FileFrame, InputEvent, IpcFrame, MediaFrame, NetworkApp,
     NetworkAppRules, NetworkBlockInternet, NetworkDomain, NetworkDomainFilter, NetworkFilterMode,
     NetworkStatus, Request, Response, TerminalData, TerminalExec, TerminalExecResult, TerminalFrame,
-    TerminalOpen, TerminalResize,
+    TerminalOpen, TerminalResize, TrafficApp, TrafficHistory, TrafficReport, TrafficSite, TrafficWatch,
 };
 
 /// Input lock modes (`input.lock` payload): plain hook lock vs. black overlay.

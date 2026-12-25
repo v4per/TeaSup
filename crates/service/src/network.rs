@@ -1268,10 +1268,81 @@ mod dns {
             let mut buf = vec![0u8; 4096];
             if let Ok(Ok(n)) = tokio::time::timeout(Duration::from_secs(3), sock.recv(&mut buf)).await {
                 buf.truncate(n);
+                for ip in a_records(&buf) {
+                    crate::traffic::record_domain(&ip, &name);
+                }
                 return Some(buf);
             }
         }
         Some(rcode(query, 2)) // SERVFAIL
+    }
+
+    /// IPv4 addresses from the answer section of a DNS response (A records only).
+    fn a_records(reply: &[u8]) -> Vec<String> {
+        let Some(&flags) = reply.get(3) else {
+            return Vec::new();
+        };
+        let Some([hi, lo]) = reply.get(4..6).map(|b| [b[0], b[1]]) else {
+            return Vec::new();
+        };
+        let Some(an) = reply.get(6..8).map(|b| u16::from_be_bytes([b[0], b[1]]) as usize) else {
+            return Vec::new();
+        };
+        // Only successful NOERROR responses carry useful answers.
+        if (reply[2] & 0x80) == 0 || (flags & 0x0F) != 0 || an == 0 {
+            return Vec::new();
+        }
+        let mut pos = 12;
+        for _ in 0..u16::from_be_bytes([hi, lo]) {
+            pos = skip_name(reply, pos);
+            if pos + 4 > reply.len() {
+                return Vec::new();
+            }
+            pos += 4; // question type + class
+        }
+        let mut out = Vec::new();
+        for _ in 0..an {
+            pos = skip_name(reply, pos);
+            if pos + 10 > reply.len() {
+                break;
+            }
+            let rtype = u16::from_be_bytes([reply[pos], reply[pos + 1]]);
+            let rdlen = u16::from_be_bytes([reply[pos + 8], reply[pos + 9]]) as usize;
+            pos += 10;
+            if pos + rdlen > reply.len() {
+                break;
+            }
+            if rtype == 1 && rdlen == 4 {
+                out.push(
+                    Ipv4Addr::new(reply[pos], reply[pos + 1], reply[pos + 2], reply[pos + 3]).to_string(),
+                );
+            }
+            pos += rdlen;
+        }
+        out
+    }
+
+    /// Advance past a DNS name starting at `pos` (handles compression pointers).
+    fn skip_name(msg: &[u8], mut pos: usize) -> usize {
+        let mut jumps = 0;
+        while pos < msg.len() {
+            let len = msg[pos];
+            if len == 0 {
+                return pos + 1;
+            }
+            if (len & 0xC0) == 0xC0 {
+                return (pos + 2).min(msg.len());
+            }
+            if (len & 0xC0) != 0 {
+                return pos;
+            }
+            pos += 1 + len as usize;
+            jumps += 1;
+            if jumps > 128 {
+                return msg.len();
+            }
+        }
+        msg.len()
     }
 
     pub(super) fn qname(query: &[u8]) -> Option<String> {

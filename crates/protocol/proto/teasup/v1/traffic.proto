@@ -1,0 +1,44 @@
+syntax = "proto3";
+package teasup.v1;
+
+// `traffic.watch`: periodic sampling interval and top-N cut-off.
+// `interval_ms = 0` stops background sampling.
+message TrafficWatch {
+  uint32 interval_ms = 1;
+  uint32 top_n = 2;
+}
+
+// One application row, aggregated by process executable path.
+message TrafficApp {
+  string app = 1;
+  uint64 bytes_in = 2;
+  uint64 bytes_out = 3;
+  uint32 connections = 4;
+}
+
+// One remote site row: resolved domain when known, otherwise the literal IP.
+message TrafficSite {
+  string domain = 1;
+  string remote_ip = 2;
+  uint64 bytes_in = 3;
+  uint64 bytes_out = 4;
+  uint32 connections = 5;
+}
+
+// Reply to `traffic.snapshot` / `traffic.watch` and one history sample.
+message TrafficReport {
+  uint64 ts_ms = 1;
+  repeated TrafficApp apps = 2;
+  repeated TrafficSite sites = 3;
+  uint64 total_in = 4;
+  uint64 total_out = 5;
+  uint32 connections = 6;
+  bool watching = 7;
+  uint32 interval_ms = 8;
+  uint32 top_n = 9;
+}
+
+// Reply to `traffic.history`: oldest report first.
+message TrafficHistory {
+  repeated TrafficReport reports = 1;
+}

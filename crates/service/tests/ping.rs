@@ -339,3 +339,94 @@ async fn network_mutation_is_disabled_for_privileged_master() {
     conn.close(0u32.into(), b"done");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn traffic_requires_privileged_master() {
+    let dir = std::env::temp_dir().join(format!("teasup-svc-traffic-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let master_id =
+        teasup_crypto::store::load_or_create_identity(&dir.join("master.seed").to_string_lossy()).unwrap();
+    std::fs::write(
+        dir.join("allowed_masters.txt"),
+        format!("{}\n", master_id.fingerprint()),
+    )
+    .unwrap();
+    let (bound, service_tls, master_tls, _server) = spawn_server(&dir).await;
+    let client = client_endpoint(&master_tls, &service_tls.cert_der).unwrap();
+    let conn = connect(&client, bound).await.unwrap();
+    authenticate(&conn, &master_id.fingerprint()).await.unwrap();
+
+    let (mut send, mut recv) = conn.open_bi().await.unwrap();
+    let env = teasup_protocol::request(module::TRAFFIC, action::SNAPSHOT, Vec::new());
+    let mut bytes = Vec::new();
+    env.encode(&mut bytes).unwrap();
+    framing::write_frame(&mut send, &bytes, CONTROL_MAX)
+        .await
+        .unwrap();
+    send.finish().unwrap();
+    let reply = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        framing::read_frame(&mut recv, CONTROL_MAX),
+    )
+    .await
+    .expect("read timeout")
+    .unwrap();
+    let resp = teasup_protocol::Envelope::decode(reply.as_slice()).unwrap();
+    match resp.body {
+        Some(teasup_protocol::pb::envelope::Body::Response(r)) => {
+            assert_eq!(r.code, -1);
+            assert_eq!(r.message, "forbidden: privileged master required");
+        }
+        _ => panic!("expected response"),
+    }
+    conn.close(0u32.into(), b"done");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn traffic_snapshot_returns_report_for_privileged_master() {
+    let dir = std::env::temp_dir().join(format!("teasup-svc-traffic-ok-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let master_id =
+        teasup_crypto::store::load_or_create_identity(&dir.join("master.seed").to_string_lossy()).unwrap();
+    std::fs::write(
+        dir.join("allowed_masters.txt"),
+        format!("{} privileged\n", master_id.fingerprint()),
+    )
+    .unwrap();
+    let (bound, service_tls, master_tls, _server) = spawn_server(&dir).await;
+    let client = client_endpoint(&master_tls, &service_tls.cert_der).unwrap();
+    let conn = connect(&client, bound).await.unwrap();
+    authenticate(&conn, &master_id.fingerprint()).await.unwrap();
+
+    let (mut send, mut recv) = conn.open_bi().await.unwrap();
+    let env = teasup_protocol::request(module::TRAFFIC, action::SNAPSHOT, Vec::new());
+    let mut bytes = Vec::new();
+    env.encode(&mut bytes).unwrap();
+    framing::write_frame(&mut send, &bytes, CONTROL_MAX)
+        .await
+        .unwrap();
+    send.finish().unwrap();
+    let reply = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        framing::read_frame(&mut recv, CONTROL_MAX),
+    )
+    .await
+    .expect("read timeout")
+    .unwrap();
+    let resp = teasup_protocol::Envelope::decode(reply.as_slice()).unwrap();
+    match resp.body {
+        Some(teasup_protocol::pb::envelope::Body::Response(r)) => {
+            assert_eq!(r.code, 0, "{}", r.message);
+            let report = teasup_protocol::TrafficReport::decode(r.payload.as_slice()).unwrap();
+            assert!(report.ts_ms > 0);
+            assert!(report.apps.len() <= report.top_n as usize);
+            assert!(report.sites.len() <= report.top_n as usize);
+        }
+        _ => panic!("expected response"),
+    }
+    conn.close(0u32.into(), b"done");
+    let _ = std::fs::remove_dir_all(&dir);
+}

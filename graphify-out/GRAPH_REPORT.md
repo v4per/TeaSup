@@ -1,17 +1,17 @@
 # Graph Report - TeaSup  (2026-12-25)
 
 ## Corpus Check
-- 80 files · ~100,621 words
+- 81 files · ~104,291 words
 - Verdict: corpus is large enough that graph structure adds value.
-- Unclassified: 14 file(s) not represented in the graph (top: .proto 7, (none) 2, .toml 2)
+- Unclassified: 15 file(s) not represented in the graph (top: .proto 8, (none) 2, .toml 2)
 
 ## Summary
-- 2337 nodes · 4825 edges · 155 communities (113 shown, 42 thin omitted)
-- Extraction: 96% EXTRACTED · 4% INFERRED · 0% AMBIGUOUS · INFERRED: 169 edges (avg confidence: 0.83)
+- 2413 nodes · 4983 edges · 156 communities (114 shown, 42 thin omitted)
+- Extraction: 96% EXTRACTED · 4% INFERRED · 0% AMBIGUOUS · INFERRED: 177 edges (avg confidence: 0.83)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `07c529f8`
+- Built from commit: `cdf95024`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -21,7 +21,7 @@
 - capture/src/lib.rs
 - crypto/src/lib.rs
 - discovery/src/lib.rs
-- r
+- traffic.rs
 - worker/src/lib.rs
 - MasterCore
 - catalog.rs
@@ -36,13 +36,13 @@
 - createCard
 - ipc/src/lib.rs
 - constructor
-- master-core/src/lib.rs
+- wol.rs
 - secure_recovery_dir.rs
 - cli/src/main.rs
 - network.rs
 - settings.js
 - control.js
-- commit
+- reconcile.rs
 - ControlInput
 - master/src/main.rs
 - service/src/lib.rs
@@ -54,7 +54,8 @@
 - clearSelection
 - terminal.rs
 - Connection
-- n
+- s
+- lock.rs
 - algs
 - a
 - _getCyclicIndex
@@ -62,14 +63,14 @@
 - _eraseAttrData
 - worker/src/monitor.rs
 - error.rs
-- i
+- _identifier
 - ffmpeg.rs
 - ping.rs
 - Module
-- SharedRing
+- dispatch
 - dpapi.rs
 - _handleOptionsChanged
-- svc.rs
+- i
 - setCell
 - auth.rs
 - input.rs
@@ -78,16 +79,16 @@
 - _setCursor
 - terminal.js
 - ns
-- ServiceConfig
+- .update
 - SyntheticCapturer
 - SecureRecoveryDir
 - relay
 - _moveCursor
 - ._handlerFb
 - _createAccessibilityTreeNode
-- DxgiCapturer
+- audit.rs
 - _log
-- _handleNewLink
+- _fireEventIfSelectionChanged
 - onTouchEnd
 - getWindowId
 - resolve.rs
@@ -127,23 +128,26 @@
 - measure
 - Vo
 - restoreColor
-- s
+- computeLeakingDisposables
 - t
 - Action
 - _bindKeys
 - createRow
 - Ke
+- _performSmoothScrolling
 - reset
-- .parse
 - plan_rules
+- _refreshCanvasDimensions
 - getDisposableData
 - refresh
 - scrollLeft
+- windowOptions
+- emit
+- loadAddon
 - Host
 - DnsShared
-- _initGlobal
-- digest
-- _checkProposedApi
+- provideLinks
+- resize
 - open
 - scrollLines
 - accept
@@ -154,16 +158,14 @@
 3. `MasterCore` - 40 edges
 4. `e()` - 38 edges
 5. `AppState` - 34 edges
-6. `i()` - 24 edges
-7. `refresh()` - 23 edges
-8. `Module` - 23 edges
-9. `commit()` - 21 edges
-10. `Host` - 20 edges
+6. `Module` - 26 edges
+7. `Host` - 24 edges
+8. `i()` - 24 edges
+9. `refresh()` - 23 edges
+10. `commit()` - 21 edges
 
 ## Surprising Connections (you probably didn't know these)
 - `hello_frame_carries_session_and_token()` --calls--> `hello_frame()`  [INFERRED]
-  crates/worker/tests/worker.rs → crates/worker/src/lib.rs
-- `worker_serve_handshake_and_request()` --calls--> `serve_stream()`  [INFERRED]
   crates/worker/tests/worker.rs → crates/worker/src/lib.rs
 - `Auth` --references--> `Master`  [INFERRED]
   crates/service/src/lib.rs → crates/service/src/auth.rs
@@ -171,48 +173,50 @@
   crates/service/src/lib.rs → crates/service/src/audit.rs
 - `spawn_server()` --calls--> `load_identities()`  [INFERRED]
   crates/service/tests/ping.rs → crates/service/src/lib.rs
+- `relay()` --calls--> `encode()`  [INFERRED]
+  crates/service/src/monitor.rs → crates/service/src/lib.rs
 
 ## Import Cycles
 - 1-file cycle: `crates/capture/src/lib.rs -> crates/capture/src/lib.rs`
 - 2-file cycle: `crates/video/src/ffmpeg.rs -> crates/video/src/lib.rs -> crates/video/src/ffmpeg.rs`
 
-## Communities (155 total, 42 thin omitted)
+## Communities (156 total, 42 thin omitted)
 
 ### Community 0 - "constants.rs"
 Cohesion: 0.02
 Nodes (86): ANNOTATE, ATTACH, AUTH_OK, BLOCK_APP, BLOCK_DOMAIN, BLOCK_INTERNET, BROADCAST, CANCEL (+78 more)
 
 ### Community 1 - "transport/src/lib.rs"
-Cohesion: 0.12
-Nodes (18): TlsIdentity, client_endpoint(), connect(), echo_client(), echo_server_stream(), err(), key_der(), provider() (+10 more)
+Cohesion: 0.10
+Nodes (17): connect(), echo_client(), echo_server_stream(), err(), key_der(), PinnedServerVerifier, provider(), read_frame() (+9 more)
 
 ### Community 2 - "capture/src/lib.rs"
-Cohesion: 0.09
-Nodes (4): monitor_list_is_consistent(), MonitorInfo, monitors(), outputs()
+Cohesion: 0.08
+Nodes (5): DxgiCapturer, monitor_list_is_consistent(), MonitorInfo, monitors(), outputs()
 
 ### Community 3 - "crypto/src/lib.rs"
-Cohesion: 0.12
+Cohesion: 0.13
 Nodes (9): hex_encode(), Identity, pkcs8_ed25519(), PublicKey, Result, seed_roundtrip(), sign_verify_roundtrip(), tls_identity_generated() (+1 more)
 
 ### Community 4 - "discovery/src/lib.rs"
 Cohesion: 0.14
 Nodes (12): AgentAnnouncement, BROADCAST_MAGIC, BROADCAST_PORT, browse(), default_broadcast_addr(), discover_broadcast(), register(), SERVICE_TYPE (+4 more)
 
-### Community 5 - "r"
-Cohesion: 0.17
-Nodes (15): c(), d(), fr(), k(), Kn(), _logSlowResolvingAsync(), m(), p() (+7 more)
+### Community 5 - "traffic.rs"
+Cohesion: 0.06
+Nodes (16): connections(), DEFAULT_TOP_N, estats4(), MAX_DOMAINS, MAX_HISTORY, MAX_INTERVAL_MS, MAX_TOP_N, MIN_INTERVAL_MS (+8 more)
 
 ### Community 6 - "worker/src/lib.rs"
 Cohesion: 0.13
-Nodes (8): pipe_name(), pipe_name_is_session_scoped(), hello_frame(), invalid(), read_token_from_stdin(), serve_stream(), WorkerConfig, main()
+Nodes (9): pipe_name(), pipe_name_is_session_scoped(), hello_frame(), invalid(), read_token_from_stdin(), serve_stream(), WorkerConfig, main() (+1 more)
 
 ### Community 7 - "MasterCore"
-Cohesion: 0.17
-Nodes (7): ConnectionSettings, default_catalog_path(), AgentEntry, CatalogEntry, discover_agents(), MasterCore, WolResult
+Cohesion: 0.13
+Nodes (9): default_catalog_path(), AgentEntry, CatalogEntry, discover_agents(), lock_input(), MasterCore, PingResult, start_capture() (+1 more)
 
 ### Community 8 - "catalog.rs"
-Cohesion: 0.15
-Nodes (17): addresses(), mac_bytes(), macs(), normalize_mac(), validate_address(), atomic_replace(), Catalog, CatalogEntry (+9 more)
+Cohesion: 0.14
+Nodes (18): addresses(), mac_bytes(), macs(), normalize_mac(), validate_address(), atomic_replace(), Catalog, CatalogEntry (+10 more)
 
 ### Community 9 - "session.rs"
 Cohesion: 0.20
@@ -251,28 +255,28 @@ Cohesion: 0.27
 Nodes (6): byId(), createCard(), execDialog, execStatus, refresh(), renderExecRows()
 
 ### Community 19 - "ipc/src/lib.rs"
-Cohesion: 0.09
+Cohesion: 0.08
 Nodes (7): accept(), client_pid(), connect_client(), create_server(), current_user_sid(), PIPE_FRAME_MAX, wide()
 
 ### Community 23 - "constructor"
 Cohesion: 0.03
-Nodes (66): addEncoding(), addProtocol(), _afterResize(), _arrowPointerDown(), bell(), ca(), carriageReturn(), _checkReadonlyOptions() (+58 more)
+Nodes (63): addEncoding(), addProtocol(), _afterResize(), _arrowPointerDown(), bell(), ca(), carriageReturn(), _checkReadonlyOptions() (+55 more)
 
-### Community 24 - "master-core/src/lib.rs"
-Cohesion: 0.15
-Nodes (13): decode_media(), encode_media(), Monitor, parse_addr(), recv_media(), select_broadcast(), InterfaceInfo, list_interfaces() (+5 more)
+### Community 24 - "wol.rs"
+Cohesion: 0.36
+Nodes (7): select_broadcast(), InterfaceInfo, list_interfaces(), magic_packet(), packet_layout(), send_magic_packet(), list_interfaces()
 
 ### Community 25 - "secure_recovery_dir.rs"
-Cohesion: 0.08
+Cohesion: 0.09
 Nodes (8): descriptor_string(), FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, READ_CONTROL, REPARSE_POINT, SDDL, wide(), win_error()
 
 ### Community 26 - "cli/src/main.rs"
-Cohesion: 0.15
-Nodes (9): dispatch(), is_allowed(), allow_list_is_session_scoped(), dispatch_accepts_capture_start(), dispatch_handles_input_lock_commands_without_hooks(), dispatch_lists_monitors(), dispatch_rejects_host_module(), hello_frame_carries_session_and_token() (+1 more)
+Cohesion: 0.17
+Nodes (8): dispatch(), is_allowed(), allow_list_is_session_scoped(), dispatch_accepts_capture_start(), dispatch_handles_input_lock_commands_without_hooks(), dispatch_lists_monitors(), dispatch_rejects_host_module(), hello_frame_carries_session_and_token()
 
 ### Community 27 - "network.rs"
 Cohesion: 0.05
-Nodes (24): run_network_stand(), Adapter, adapters(), CLSID_POLICY, CLSID_RULE, DISCOVERY_PORT, dns_block_excludes_loopback_and_upstream(), dns_block_remote() (+16 more)
+Nodes (26): a_records(), Adapter, adapters(), CLSID_POLICY, CLSID_RULE, DISCOVERY_PORT, dns_block_excludes_loopback_and_upstream(), dns_block_remote() (+18 more)
 
 ### Community 28 - "settings.js"
 Cohesion: 0.57
@@ -282,37 +286,37 @@ Nodes (6): addRow(), byId(), catalog, collectEntries(), load(), loadIfaces()
 Cohesion: 0.18
 Nodes (18): byId(), ctx, flushMoves(), KEYMAP, lockInput(), lockLabel(), lockStateEl, queueMove() (+10 more)
 
-### Community 30 - "commit"
-Cohesion: 0.35
-Nodes (8): apply(), clear_applied_state(), commit(), load_policy(), Policy, policy_roundtrip(), restore_current(), save_policy()
+### Community 30 - "reconcile.rs"
+Cohesion: 0.14
+Nodes (12): LockMode, Opaque, Transparent, clear_state(), Held, invalid_state_file_means_unlocked(), lock_without_session_keeps_state_and_reports_pending(), persisted_lock_is_restored_as_pending() (+4 more)
 
 ### Community 31 - "ControlInput"
-Cohesion: 0.39
+Cohesion: 0.46
 Nodes (6): ControlInput, Key, MouseButton, MouseMove, Wheel, send_input()
 
 ### Community 32 - "master/src/main.rs"
 Cohesion: 0.11
-Nodes (37): ExecRow, PingResult, add_agent(), agent_addr(), apply_catalog(), AppState, control(), control_input() (+29 more)
+Nodes (36): ExecRow, add_agent(), agent_addr(), apply_catalog(), AppState, control(), control_input(), ControlSlot (+28 more)
 
 ### Community 33 - "service/src/lib.rs"
-Cohesion: 0.24
-Nodes (10): master_ping_roundtrip(), Auth, decode(), denied(), dispatch(), encode(), input_dispatch(), load_identities() (+2 more)
+Cohesion: 0.08
+Nodes (23): master_ping_roundtrip(), Auth, decode(), denied(), dispatch(), encode(), input_dispatch(), listen() (+15 more)
 
 ### Community 35 - "cli/src/main.rs"
 Cohesion: 0.24
 Nodes (10): connect_agent(), flag(), flag_num(), flag_string(), load_or_create(), main(), request(), response_payload() (+2 more)
 
 ### Community 37 - "service/src/monitor.rs"
-Cohesion: 0.06
-Nodes (33): LockMode, Opaque, Transparent, Active, active_slot(), ActiveGuard, call(), clear_active() (+25 more)
+Cohesion: 0.13
+Nodes (12): Active, active_slot(), ActiveGuard, call(), clear_active(), error_response(), is_interactive(), relay() (+4 more)
 
 ### Community 38 - "FrameError"
-Cohesion: 0.14
+Cohesion: 0.13
 Nodes (12): decode_frame(), encode_frame(), FrameError, Io, TooLarge, Truncated, read_frame(), teasup_common::Error (+4 more)
 
 ### Community 39 - "_register"
-Cohesion: 0.11
-Nodes (25): buffer(), _createArrow(), _createSlider(), e(), emit(), loadAddon(), modifyColors(), Ol() (+17 more)
+Cohesion: 0.13
+Nodes (22): buffer(), _createArrow(), _createSlider(), e(), filter(), forEach(), map(), modifyColors() (+14 more)
 
 ### Community 40 - "ProtocolError"
 Cohesion: 0.50
@@ -320,23 +324,23 @@ Nodes (4): Error, ProtocolError, Empty, TooLarge
 
 ### Community 41 - "clearSelection"
 Cohesion: 0.07
-Nodes (36): _addMouseDownListeners(), _areCoordsInSelection(), Ci(), _convertViewportColToCharacterIndex(), _dragScroll(), Ec(), _fireEventIfSelectionChanged(), _fireOnSelectionChange() (+28 more)
+Nodes (39): _addMouseDownListeners(), _askForLink(), _checkLinkProviderResult(), Ci(), _clearCurrentLink(), _convertViewportColToCharacterIndex(), _createLinkUnderlineEvent(), _dragScroll() (+31 more)
 
 ### Community 45 - "terminal.rs"
-Cohesion: 0.06
-Nodes (58): Audit, audit_appends_and_hashes(), hash_script(), Attach, attach(), close(), connect_stream(), conpty_shell_roundtrip() (+50 more)
+Cohesion: 0.05
+Nodes (59): new_ring(), SharedRing, SLOT_ALIGN, hash_script(), Attach, attach(), close(), connect_stream() (+51 more)
 
 ### Community 46 - "Connection"
-Cohesion: 0.12
-Nodes (13): accept_terminal(), command(), Control, input_lock_state(), lock_input(), send_request(), start_capture(), terminal_close() (+5 more)
+Cohesion: 0.10
+Nodes (17): accept_terminal(), command(), Control, decode_media(), encode_media(), input_lock_state(), Monitor, parse_addr() (+9 more)
 
-### Community 47 - "n"
-Cohesion: 0.12
-Nodes (16): fit(), proposeDimensions(), addListener(), Ba(), event(), forEachDecorationAtCell(), h(), _handleColorEvent() (+8 more)
+### Community 47 - "s"
+Cohesion: 0.06
+Nodes (43): fit(), proposeDimensions(), addListener(), Ba(), c(), clone(), create(), d() (+35 more)
 
-### Community 49 - "algs"
-Cohesion: 0.17
-Nodes (3): algs(), PinnedClientVerifier, PinnedServerVerifier
+### Community 48 - "lock.rs"
+Cohesion: 0.21
+Nodes (9): Active, lock(), run(), slot(), start(), state_text(), stop(), unlock() (+1 more)
 
 ### Community 50 - "a"
 Cohesion: 0.18
@@ -347,8 +351,8 @@ Cohesion: 0.09
 Nodes (24): addCodepointToCell(), Ce(), _createHyperlink(), _finishHyperlink(), get(), _getCurrentLinkId(), _getCyclicIndex(), getString() (+16 more)
 
 ### Community 52 - "resize"
-Cohesion: 0.09
-Nodes (29): Al(), Ao(), _batchedMemoryCleanup(), _cancelCallback(), clear(), dispose(), fillViewportRows(), flush() (+21 more)
+Cohesion: 0.10
+Nodes (23): Ao(), _cancelCallback(), clear(), digest(), dispose(), flush(), ho(), Ia() (+15 more)
 
 ### Community 53 - "_eraseAttrData"
 Cohesion: 0.15
@@ -359,28 +363,28 @@ Cohesion: 0.18
 Nodes (8): control_pump_emits_frames(), Mode, Control, Monitor, Options, parses_optional_monitor(), pump(), spawn()
 
 ### Community 55 - "error.rs"
-Cohesion: 0.12
-Nodes (14): load_toml(), parse_toml(), Error, Config, Crypto, Internal, InvalidInput, Io (+6 more)
+Cohesion: 0.11
+Nodes (15): load_toml(), parse_toml(), Error, Config, Crypto, Internal, InvalidInput, Io (+7 more)
 
-### Community 56 - "i"
-Cohesion: 0.06
-Nodes (36): addCsiHandler(), addDcsHandler(), addEscHandler(), addOscHandler(), bl(), Bs(), clearCsiHandler(), clearDcsHandler() (+28 more)
+### Community 56 - "_identifier"
+Cohesion: 0.12
+Nodes (16): addCsiHandler(), addDcsHandler(), addEscHandler(), bl(), Bs(), clearCsiHandler(), clearDcsHandler(), clearEscHandler() (+8 more)
 
 ### Community 57 - "ffmpeg.rs"
 Cohesion: 0.16
 Nodes (6): ffmpeg_probe(), FfmpegEncoder, Encoder, Profile, Control, Monitor
 
 ### Community 58 - "ping.rs"
-Cohesion: 0.17
-Nodes (8): allowed_masters_file_overrides_pinned_master(), input_ask(), network_mutation_is_disabled_for_privileged_master(), quic_service_ping_roundtrip(), spawn_server(), terminal_requires_privileged_master(), unknown_master_key_gets_auth_denied(), authenticate()
+Cohesion: 0.24
+Nodes (12): TlsIdentity, allowed_masters_file_overrides_pinned_master(), input_ask(), network_mutation_is_disabled_for_privileged_master(), quic_service_ping_roundtrip(), spawn_server(), terminal_requires_privileged_master(), traffic_requires_privileged_master() (+4 more)
 
 ### Community 59 - "Module"
 Cohesion: 0.12
 Nodes (17): Module, Capture, Chat, Classroom, Clipboard, Demo, Desktop, Discovery (+9 more)
 
-### Community 60 - "SharedRing"
-Cohesion: 0.20
-Nodes (3): new_ring(), SharedRing, SLOT_ALIGN
+### Community 60 - "dispatch"
+Cohesion: 0.23
+Nodes (11): clear(), dispatch(), domain_map(), domain_map_records_last_resolution(), domain_snapshot(), history(), record_domain(), reply() (+3 more)
 
 ### Community 61 - "dpapi.rs"
 Cohesion: 0.16
@@ -390,9 +394,9 @@ Nodes (7): dpapi_roundtrip(), protect(), unprotect(), Error, load_or_create_iden
 Cohesion: 0.13
 Nodes (20): clearTextureAtlas(), _createSelectionElement(), _fireOnCanvasResize(), _fullRefresh(), handleBlur(), handleCharSizeChanged(), handleDevicePixelRatioChange(), handleFocus() (+12 more)
 
-### Community 63 - "svc.rs"
-Cohesion: 0.14
-Nodes (4): run_service(), service_main(), SERVICE_NAME, SERVICE_TYPE
+### Community 63 - "i"
+Cohesion: 0.17
+Nodes (13): addOscHandler(), _deliver(), _deliverQueue(), fire(), i(), input(), markAllDirty(), markRangeDirty() (+5 more)
 
 ### Community 64 - "setCell"
 Cohesion: 0.21
@@ -403,7 +407,7 @@ Cohesion: 0.47
 Nodes (8): empty_list_falls_back_to_pinned(), file_with_no_entries_is_an_error(), is_allowed(), is_privileged(), load_allowed(), Master, masters(), privilege_is_explicit_in_the_allow_list()
 
 ### Community 66 - "input.rs"
-Cohesion: 0.27
+Cohesion: 0.22
 Nodes (6): decode(), decodes_events_and_rejects_empty(), inject(), maps_events_to_send_input_flags(), roundtrip(), to_input()
 
 ### Community 67 - "render"
@@ -426,13 +430,13 @@ Nodes (10): byId(), channelFor(), connect(), fit, setStatus(), shape(), start(),
 Cohesion: 0.67
 Nodes (6): Ea(), je(), ns(), Po(), Sa(), Ta()
 
-### Community 72 - "ServiceConfig"
-Cohesion: 0.23
-Nodes (9): listen(), pending_recovery_never_signals_ready(), ready_is_sent_after_service_binds(), run(), run_interactive(), run_scm(), run_with_ready(), ServiceConfig (+1 more)
+### Community 72 - ".update"
+Cohesion: 0.25
+Nodes (8): Aggregator, conn(), estats_are_accumulated_as_deltas(), EstatsKey, now_ms(), RawConn, Shared, top_n_and_unmapped_sites()
 
 ### Community 73 - "SyntheticCapturer"
-Cohesion: 0.25
-Nodes (4): Capturer, desktop_dxgi(), synthetic_capture_changes_frames(), SyntheticCapturer
+Cohesion: 0.18
+Nodes (5): Capturer, desktop_dxgi(), every_monitor_is_capturable(), synthetic_capture_changes_frames(), SyntheticCapturer
 
 ### Community 74 - "SecureRecoveryDir"
 Cohesion: 0.25
@@ -447,8 +451,8 @@ Cohesion: 0.22
 Nodes (9): cursorBackward(), cursorDown(), cursorForward(), cursorNextLine(), cursorPrecedingLine(), cursorUp(), hPositionRelative(), _moveCursor() (+1 more)
 
 ### Community 77 - "._handlerFb"
-Cohesion: 0.29
-Nodes (9): end(), enqueue(), hook(), It(), _process(), _put(), put(), _start() (+1 more)
+Cohesion: 0.23
+Nodes (11): _createDeadline(), end(), enqueue(), hook(), It(), _process(), _put(), put() (+3 more)
 
 ### Community 78 - "_createAccessibilityTreeNode"
 Cohesion: 0.29
@@ -458,9 +462,9 @@ Nodes (8): _alignRowWidth(), _announceCharacters(), _createAccessibilityTreeNode
 Cohesion: 0.29
 Nodes (7): debug(), error(), _evalLazyOptionalParams(), info(), _log(), trace(), warn()
 
-### Community 81 - "_handleNewLink"
-Cohesion: 0.29
-Nodes (11): _askForLink(), _checkLinkProviderResult(), _clearCurrentLink(), _createLinkUnderlineEvent(), _fireUnderlineEvent(), _handleHover(), _handleNewLink(), _linkAtPosition() (+3 more)
+### Community 81 - "_fireEventIfSelectionChanged"
+Cohesion: 0.33
+Nodes (6): _areCoordsInSelection(), _fireEventIfSelectionChanged(), _fireOnSelectionChange(), isCellInSelection(), _isClickInSelection(), rightClickSelect()
 
 ### Community 82 - "onTouchEnd"
 Cohesion: 0.48
@@ -491,8 +495,8 @@ Cohesion: 0.29
 Nodes (7): Aa(), acceptScrollDimensions(), as(), _initAnimation(), _initAnimations(), ka(), La()
 
 ### Community 90 - "_refreshDecorations"
-Cohesion: 0.17
-Nodes (13): _createElement(), _doRefreshDecorations(), _queueRefresh(), _refreshCanvasDimensions(), _refreshColorZonePadding(), _refreshDecorations(), _refreshDrawConstants(), _refreshDrawHeightConstants() (+5 more)
+Cohesion: 0.25
+Nodes (9): _createElement(), _doRefreshDecorations(), _queueRefresh(), _refreshDecorations(), _refreshStyle(), _refreshXPosition(), _renderColorZone(), _renderDecoration() (+1 more)
 
 ### Community 91 - "keydown"
 Cohesion: 0.20
@@ -511,7 +515,7 @@ Cohesion: 0.67
 Nodes (4): cc(), charProperties(), getStringCellWidth(), wcwidth()
 
 ### Community 95 - "protocol/src/lib.rs"
-Cohesion: 0.10
+Cohesion: 0.08
 Nodes (4): event(), request(), response(), envelope_roundtrip()
 
 ### Community 96 - "_refreshComputedValues"
@@ -558,13 +562,13 @@ Nodes (3): _is(), sendDeviceAttributesPrimary(), sendDeviceAttributesSecondary()
 Cohesion: 0.67
 Nodes (3): _sanitizeAndValidateOption(), sc(), _setupOptions()
 
-### Community 124 - "s"
-Cohesion: 0.13
-Nodes (14): clone(), co(), computeLeakingDisposables(), r(), create(), fromArray(), fromCharData(), fromError() (+6 more)
+### Community 124 - "computeLeakingDisposables"
+Cohesion: 0.40
+Nodes (4): co(), computeLeakingDisposables(), r(), no()
 
 ### Community 125 - "t"
-Cohesion: 0.11
-Nodes (20): addRefreshCallback(), coalesce(), _createDeadline(), createInstance(), filter(), findFirst(), findLast(), findLastMaxBy() (+12 more)
+Cohesion: 0.15
+Nodes (15): addRefreshCallback(), coalesce(), createInstance(), findFirst(), findLast(), findLastMaxBy(), findLastMonotonous(), Fl() (+7 more)
 
 ### Community 126 - "Action"
 Cohesion: 0.20
@@ -578,77 +582,81 @@ Nodes (10): _bindKeys(), bindMouse(), cancel(), cancelAndSet(), focus(), _inputE
 Cohesion: 0.40
 Nodes (6): _addStyle(), _applyMinimumContrast(), createRow(), _getContrastCache(), _isCellInSelection(), qo()
 
+### Community 130 - "_performSmoothScrolling"
+Cohesion: 0.50
+Nodes (5): _performSmoothScrolling(), setScrollDimensions(), setScrollPositionNow(), setScrollPositionSmooth(), _setState()
+
 ### Community 131 - "reset"
 Cohesion: 0.40
 Nodes (5): oi(), prevStop(), reset(), setupTabStops(), start()
 
-### Community 132 - ".parse"
-Cohesion: 0.27
-Nodes (6): add_rule(), apply_inner(), Mode, Blacklist, Whitelist, plan_whitelist_and_blacklist()
+### Community 132 - "plan_rules"
+Cohesion: 0.15
+Nodes (13): add_rule(), apply(), apply_inner(), load_policy(), Mode, Blacklist, Whitelist, plan_rules() (+5 more)
+
+### Community 133 - "_refreshCanvasDimensions"
+Cohesion: 0.50
+Nodes (4): _refreshCanvasDimensions(), _refreshColorZonePadding(), _refreshDrawConstants(), _refreshDrawHeightConstants()
 
 ### Community 134 - "getDisposableData"
 Cohesion: 0.33
 Nodes (6): getDisposableData(), getRootParent(), getTrackedDisposables(), markAsSingleton(), setParent(), trackDisposable()
 
 ### Community 135 - "refresh"
-Cohesion: 0.25
-Nodes (9): clearSelection(), disable(), _handleBufferActivate(), _handleTextAreaBlur(), handleTrim(), _handleTrim(), refresh(), _refresh() (+1 more)
+Cohesion: 0.15
+Nodes (16): _checkProposedApi(), clearSelection(), deregisterCharacterJoiner(), disable(), _handleBufferActivate(), handleTrim(), _handleTrim(), markers() (+8 more)
 
 ### Community 137 - "scrollLeft"
 Cohesion: 0.67
 Nodes (3): scrollLeft(), tick(), _tick()
 
+### Community 138 - "windowOptions"
+Cohesion: 0.67
+Nodes (3): setIconName(), setTitle(), windowOptions()
+
 ### Community 141 - "Host"
-Cohesion: 0.23
-Nodes (17): Host, block_internet(), dispatch(), domain_and_app_validation(), edit_app(), edit_domain(), init(), normalize_app() (+9 more)
+Cohesion: 0.22
+Nodes (20): Host, run_network_stand(), block_internet(), clear_applied_state(), commit(), dispatch(), edit_app(), edit_domain() (+12 more)
 
 ### Community 142 - "DnsShared"
-Cohesion: 0.16
+Cohesion: 0.15
 Nodes (13): answer(), dns_proxy_filters_allowed_and_denied(), dns_rcode_roundtrip(), DnsProxy, DnsShared, nxdomain(), qname(), query_for() (+5 more)
 
-### Community 144 - "_initGlobal"
-Cohesion: 0.25
-Nodes (9): Cn(), hasSelection(), _initGlobal(), kl(), Mn(), paste(), Pn(), qs() (+1 more)
-
-### Community 145 - "digest"
-Cohesion: 0.29
-Nodes (8): digest(), Ia(), ko(), _push(), rs(), _step(), wi(), _wrapUp()
-
-### Community 147 - "_checkProposedApi"
-Cohesion: 0.29
-Nodes (7): _checkProposedApi(), deregisterCharacterJoiner(), markers(), registerCharacterJoiner(), registerDecoration(), unicode(), _verifyPositiveIntegers()
+### Community 144 - "resize"
+Cohesion: 0.11
+Nodes (23): Al(), _batchedMemoryCleanup(), Cn(), fillViewportRows(), getBlankLine(), _getCorrectBufferLength(), getNullCell(), hasSelection() (+15 more)
 
 ### Community 148 - "open"
-Cohesion: 0.33
-Nodes (6): _createRenderer(), _handleScreenReaderModeOptionChange(), onCursorMove(), onResize(), open(), _syncTextArea()
+Cohesion: 0.29
+Nodes (7): _createRenderer(), _handleScreenReaderModeOptionChange(), _handleTextAreaBlur(), onCursorMove(), onResize(), open(), _syncTextArea()
 
 ### Community 149 - "scrollLines"
-Cohesion: 0.47
-Nodes (6): registerMarker(), scrollLines(), scrollPages(), scrollToLine(), scrollToTop(), _verifyIntegers()
+Cohesion: 0.38
+Nodes (7): registerMarker(), scrollLines(), scrollPages(), scrollToLine(), scrollToTop(), select(), _verifyIntegers()
 
 ### Community 150 - "accept"
 Cohesion: 0.40
 Nodes (5): accept(), acceptStandardWheelEvent(), _computeScore(), _isAlmostInt(), mo()
 
 ## Knowledge Gaps
-- **52 isolated node(s):** `Blacklist`, `Whitelist`, `Automatic`, `Get`, `Info` (+47 more)
-  These have ≤1 connection - possible missing edges. (Counts symbols only; 749 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+- **52 isolated node(s):** `Transparent`, `Opaque`, `Blacklist`, `Whitelist`, `Automatic` (+47 more)
+  These have ≤1 connection - possible missing edges. (Counts symbols only; 780 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
 - **42 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `Error` connect `error.rs` to `error.rs`?**
-  _High betweenness centrality (0.013) - this node is a cross-community bridge._
+- **Why does `Action` connect `Action` to `constants.rs`, `service/src/lib.rs`, `cli/src/main.rs`, `cli/src/main.rs`, `traffic.rs`, `FrameError`, `worker/src/lib.rs`, `ping.rs`, `network.rs`, `reconcile.rs`, `protocol/src/lib.rs`?**
+  _High betweenness centrality (0.016) - this node is a cross-community bridge._
 - **Are the 2 inferred relationships involving `constructor()` (e.g. with `e()` and `i()`) actually correct?**
   _`constructor()` has 2 INFERRED edges - model-reasoned connections that need verification._
-- **What connects `Blacklist`, `Whitelist`, `Automatic` to the rest of the system?**
+- **What connects `Transparent`, `Opaque`, `Blacklist` to the rest of the system?**
   _52 weakly-connected nodes found - possible missing edges._
 - **Should `constants.rs` be split into smaller, more focused modules?**
   _Cohesion score 0.022988505747126436 - nodes in this community are weakly interconnected._
-- **Why does `MasterCore` connect `MasterCore` to `master/src/main.rs`, `transport/src/lib.rs`, `crypto/src/lib.rs`, `catalog.rs`, `Connection`, `master-core/src/lib.rs`?**
-  _High betweenness centrality (0.007) - this node is a cross-community bridge._
+- **Why does `MasterCore` connect `MasterCore` to `master/src/main.rs`, `crypto/src/lib.rs`, `catalog.rs`, `Connection`, `ping.rs`?**
+  _High betweenness centrality (0.010) - this node is a cross-community bridge._
 - **Are the 11 inferred relationships involving `t()` (e.g. with `addRefreshCallback()` and `coalesce()`) actually correct?**
   _`t()` has 11 INFERRED edges - model-reasoned connections that need verification._
 - **Should `transport/src/lib.rs` be split into smaller, more focused modules?**
-  _Cohesion score 0.1166429587482219 - nodes in this community are weakly interconnected._
+  _Cohesion score 0.10256410256410256 - nodes in this community are weakly interconnected._
