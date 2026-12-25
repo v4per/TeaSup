@@ -296,6 +296,35 @@ async fn terminal_requires_privileged_master() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn file_distribution_requires_privileged_master() {
+    let dir = std::env::temp_dir().join(format!("teasup-svc-file-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let master_id =
+        teasup_crypto::store::load_or_create_identity(&dir.join("master.seed").to_string_lossy()).unwrap();
+    std::fs::write(
+        dir.join("allowed_masters.txt"),
+        format!("{}\n", master_id.fingerprint()),
+    )
+    .unwrap();
+    let (bound, service_tls, master_tls, _server) = spawn_server(&dir).await;
+    let client = client_endpoint(&master_tls, &service_tls.cert_der).unwrap();
+    let conn = connect(&client, bound).await.unwrap();
+    authenticate(&conn, &master_id.fingerprint()).await.unwrap();
+    let (mut send, mut recv) = conn.open_bi().await.unwrap();
+    let env = teasup_protocol::request(module::FILES, "distribute", vec![]);
+    framing::write_frame(&mut send, &env.encode_to_vec(), CONTROL_MAX)
+        .await
+        .unwrap();
+    let reply = framing::read_frame(&mut recv, CONTROL_MAX).await.unwrap();
+    let resp = teasup_protocol::Envelope::decode(reply.as_slice()).unwrap();
+    assert!(
+        matches!(resp.body, Some(teasup_protocol::pb::envelope::Body::Response(r)) if r.code == -1 && r.message == "forbidden: privileged master required")
+    );
+    conn.close(0u32.into(), b"done");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn network_mutation_is_disabled_for_privileged_master() {
     let dir = std::env::temp_dir().join(format!("teasup-svc-network-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

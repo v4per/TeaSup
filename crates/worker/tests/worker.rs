@@ -25,6 +25,15 @@ fn dispatch_rejects_host_module() {
 }
 
 #[test]
+fn unimplemented_file_transfer_never_reports_success() {
+    let env = teasup_protocol::request(module::FILES, "distribute", vec![]);
+    match dispatch(&env, b"").body {
+        Some(teasup_protocol::pb::envelope::Body::Response(r)) => assert_eq!(r.code, -1),
+        _ => panic!("expected response"),
+    }
+}
+
+#[test]
 fn dispatch_accepts_capture_start() {
     let env = teasup_protocol::request(module::CAPTURE, action::START, b"s|MONITOR|320|3".to_vec());
     let resp = dispatch(&env, b"s|MONITOR|320|3");

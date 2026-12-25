@@ -2,6 +2,7 @@
 
 pub mod codec;
 pub mod constants;
+pub mod file_transfer;
 
 /// Generated prost types for `teasup.v1`.
 pub mod pb {

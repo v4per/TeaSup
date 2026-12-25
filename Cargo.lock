@@ -3917,6 +3917,7 @@ dependencies = [
  "quinn",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "teasup-common",
  "teasup-crypto",
  "teasup-discovery",
@@ -3925,6 +3926,7 @@ dependencies = [
  "teasup-transport",
  "tokio",
  "tracing",
+ "uuid",
  "windows",
 ]
 
@@ -3936,6 +3938,7 @@ dependencies = [
  "prost-build",
  "protoc-bin-vendored",
  "serde",
+ "sha2 0.10.9",
  "teasup-common",
  "thiserror 2.0.24",
  "tokio",
@@ -3999,10 +4002,14 @@ dependencies = [
  "prost",
  "teasup-capture",
  "teasup-common",
+ "teasup-crypto",
  "teasup-ipc",
  "teasup-protocol",
+ "teasup-service",
+ "teasup-transport",
  "teasup-video",
  "tokio",
+ "uuid",
  "windows",
 ]
 

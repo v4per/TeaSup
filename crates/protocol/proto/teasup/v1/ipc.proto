@@ -3,6 +3,7 @@ package teasup.v1;
 
 import "teasup/v1/envelope.proto";
 import "teasup/v1/media.proto";
+import "teasup/v1/files.proto";
 
 // Frame exchanged over the service <-> worker named pipe.
 message IpcFrame {
@@ -10,5 +11,6 @@ message IpcFrame {
   oneof body {
     Envelope envelope = 2;
     MediaFrame media = 3;
+    FileFrame file = 4;
   }
 }

@@ -4,6 +4,41 @@ use teasup_crypto::Identity;
 use teasup_transport::{client_endpoint, echo_client, echo_server_stream, server_endpoint, tls_identity};
 
 #[tokio::test]
+async fn file_frames_roundtrip_over_pinned_quic() {
+    use teasup_protocol::{pb::file_frame::Kind, FileChunk, FileFrame};
+    let server_tls = tls_identity(&Identity::generate()).unwrap();
+    let client_tls = tls_identity(&Identity::generate()).unwrap();
+    let server = server_endpoint("127.0.0.1:0".parse().unwrap(), &server_tls, &client_tls.cert_der).unwrap();
+    let addr = server.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let conn = server.accept().await.unwrap().await.unwrap();
+        let (mut send, mut recv) = conn.accept_bi().await.unwrap();
+        let frame = teasup_transport::file_transfer::recv(&mut recv).await.unwrap();
+        teasup_transport::file_transfer::send(&mut send, &frame)
+            .await
+            .unwrap();
+        send.finish().unwrap();
+        let _ = send.stopped().await;
+    });
+    let client = client_endpoint(&client_tls, &server_tls.cert_der).unwrap();
+    let conn = teasup_transport::connect(&client, addr).await.unwrap();
+    let (mut send, mut recv) = conn.open_bi().await.unwrap();
+    let frame = FileFrame {
+        kind: Some(Kind::Chunk(FileChunk {
+            offset: 0,
+            data: vec![5; 300_000],
+        })),
+    };
+    teasup_transport::file_transfer::send(&mut send, &frame)
+        .await
+        .unwrap();
+    send.finish().unwrap();
+    let received = teasup_transport::file_transfer::recv(&mut recv).await.unwrap();
+    assert_eq!(received, frame);
+    task.await.unwrap();
+}
+
+#[tokio::test]
 async fn quic_pinned_handshake_and_echo() {
     let server_id = Identity::generate();
     let client_id = Identity::generate();

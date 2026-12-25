@@ -175,6 +175,115 @@ pub async fn command(
     }
 }
 
+/// Send one local file to the signed-in user's Documents on an agent.
+pub async fn distribute_file(conn: &quinn::Connection, path: &std::path::Path) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    use teasup_protocol::{
+        pb::{envelope, file_frame::Kind},
+        FileBegin, FileChunk, FileEnd, FileFrame,
+    };
+    use tokio::io::AsyncReadExt;
+    let mut file = tokio::fs::File::open(path).await.map_err(Error::Io)?;
+    let metadata = file.metadata().await.map_err(Error::Io)?;
+    if !metadata.is_file() || metadata.len() > 256 * 1024 * 1024 {
+        return Err(Error::InvalidInput(
+            "expected a regular file no larger than 256 MiB".into(),
+        ));
+    }
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| Error::InvalidInput("invalid file name".into()))?;
+    teasup_protocol::file_transfer::validate_relative_path(name)
+        .map_err(|e| Error::InvalidInput(e.to_string()))?;
+    let env = teasup_protocol::request(module::FILES, "distribute", vec![]);
+    let (mut send, mut recv) = conn
+        .open_bi()
+        .await
+        .map_err(|e| Error::Transport(e.to_string()))?;
+    framing::write_frame(&mut send, &env.encode_to_vec(), CONTROL_MAX).await?;
+    let initial = framing::read_frame(&mut recv, CONTROL_MAX).await?;
+    let initial = Envelope::decode(initial.as_slice()).map_err(|e| Error::Protocol(e.to_string()))?;
+    if initial.request_id != env.request_id {
+        return Err(Error::Protocol("file response mismatch".into()));
+    }
+    match initial.body {
+        Some(envelope::Body::Response(r)) if r.code == 0 => {}
+        Some(envelope::Body::Response(r)) => return Err(Error::Protocol(r.message)),
+        _ => return Err(Error::Protocol("invalid file response".into())),
+    }
+    async fn transmit(
+        send: &mut quinn::SendStream,
+        recv: &mut quinn::RecvStream,
+        seq: u64,
+        kind: Kind,
+    ) -> Result<()> {
+        teasup_transport::file_transfer::send(send, &FileFrame { kind: Some(kind) }).await?;
+        let reply = framing::read_frame(recv, CONTROL_MAX).await?;
+        let reply = Envelope::decode(reply.as_slice()).map_err(|e| Error::Protocol(e.to_string()))?;
+        if reply.request_id != seq.to_string() {
+            return Err(Error::Protocol("file acknowledgement mismatch".into()));
+        }
+        match reply.body {
+            Some(envelope::Body::Response(r)) if r.code == 0 => Ok(()),
+            Some(envelope::Body::Response(r)) => Err(Error::Protocol(r.message)),
+            _ => Err(Error::Protocol("invalid file acknowledgement".into())),
+        }
+    }
+    let mut seq = 1u64;
+    transmit(
+        &mut send,
+        &mut recv,
+        seq,
+        Kind::Begin(FileBegin {
+            transfer_id: uuid::Uuid::new_v4().to_string(),
+            relative_path: name.to_owned(),
+            size: metadata.len(),
+        }),
+    )
+    .await?;
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut offset = 0u64;
+    let mut hash = Sha256::new();
+    loop {
+        let count = file.read(&mut buf).await.map_err(Error::Io)?;
+        if count == 0 {
+            break;
+        }
+        if offset + count as u64 > metadata.len() {
+            return Err(Error::InvalidInput("source file changed during transfer".into()));
+        }
+        hash.update(&buf[..count]);
+        seq += 1;
+        transmit(
+            &mut send,
+            &mut recv,
+            seq,
+            Kind::Chunk(FileChunk {
+                offset,
+                data: buf[..count].to_vec(),
+            }),
+        )
+        .await?;
+        offset += count as u64;
+    }
+    if offset != metadata.len() {
+        return Err(Error::InvalidInput("source file changed during transfer".into()));
+    }
+    seq += 1;
+    transmit(
+        &mut send,
+        &mut recv,
+        seq,
+        Kind::End(FileEnd {
+            sha256: format!("{:x}", hash.finalize()),
+        }),
+    )
+    .await?;
+    send.finish().map_err(|e| Error::Transport(e.to_string()))?;
+    Ok(())
+}
+
 /// Send one `input.inject` request over an active control connection.
 pub async fn send_input(conn: &quinn::Connection, event: ControlInput) -> Result<()> {
     let mut payload = Vec::new();

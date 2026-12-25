@@ -1,6 +1,8 @@
 //! Session worker: connects to the privileged service over a named pipe and
 //! executes only the session-scoped modules on its allow-list.
 
+#[cfg(windows)]
+pub mod files;
 mod input;
 mod lock;
 mod monitor;
@@ -75,6 +77,7 @@ pub fn dispatch(env: &Envelope, payload: &[u8]) -> Envelope {
                 (0, "monitors".into(), text.into_bytes())
             }
             (module::CAPTURE, _) => (-1, "unsupported capture action".into(), Vec::new()),
+            (module::FILES, _) => (-1, "file transfer unavailable".into(), Vec::new()),
             (_, action::PING) => (0, "pong".into(), b"pong".to_vec()),
             _ => (0, "ok".into(), payload.to_vec()),
         }

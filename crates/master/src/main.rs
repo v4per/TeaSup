@@ -728,6 +728,32 @@ async fn traffic_clear(state: State<'_, AppState>, ids: Vec<String>) -> Result<V
 }
 
 #[tauri::command]
+async fn distribute_file(state: State<'_, AppState>, id: String, path: String) -> Result<(), String> {
+    let agent = state.core.get_agent(&id).await.ok_or("unknown agent")?;
+    let addr = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        MasterCore::resolve_agent(&agent),
+    )
+    .await
+    .map_err(|_| "resolve timeout")?
+    .map_err(|e| e.to_string())?;
+    let conn = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        state.core.connection(&id, addr),
+    )
+    .await
+    .map_err(|_| "connect timeout")?
+    .map_err(|e| e.to_string())?;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(610),
+        teasup_master_core::distribute_file(&conn, std::path::Path::new(&path)),
+    )
+    .await
+    .map_err(|_| "file transfer timeout")?
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn network_domain(
     state: State<'_, AppState>,
     id: String,
@@ -787,6 +813,7 @@ fn main() {
             exec_agents,
             traffic_snapshot,
             traffic_clear,
+            distribute_file,
             network_domain,
             list_agents,
             add_agent,

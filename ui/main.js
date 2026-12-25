@@ -13,6 +13,7 @@ function createCard(agent) {
     <button class="watch">Просмотр</button>
     <button class="control">Управление</button>
     <button class="terminal">Терминал</button>
+    <button class="send-file">Отправить файл</button>
     <button class="wake">Включить</button>
     <span class="status muted"></span>
     <div class="video muted" role="status"></div>`;
@@ -59,6 +60,13 @@ function createCard(agent) {
       status.textContent = String(e);
       status.className = "status fail";
     });
+  };
+  find(".send-file").onclick = () => {
+    const dialog = byId("file-send");
+    dialog.dataset.agentId = id;
+    byId("file-agent").textContent = name;
+    byId("file-status").textContent = "";
+    dialog.showModal();
   };
   const button = find(".watch");
   const status = find(".video");
@@ -403,6 +411,24 @@ byId("traffic-all").onclick = () => {
   const boxes = [...byId("traffic-agents").querySelectorAll("input")];
   const selectAll = boxes.some(b => !b.checked);
   for (const b of boxes) b.checked = selectAll;
+};
+
+byId("file-close").onclick = () => byId("file-send").close();
+byId("file-submit").onclick = async () => {
+  const path = byId("file-source").value.trim();
+  const status = byId("file-status");
+  if (!path) { status.textContent = "Укажите путь к файлу"; return; }
+  const button = byId("file-submit");
+  button.disabled = true;
+  status.textContent = "Отправка…";
+  try {
+    await invoke("distribute_file", { id: byId("file-send").dataset.agentId, path });
+    status.textContent = "Файл отправлен";
+  } catch (error) {
+    status.textContent = "Не удалось отправить файл: " + String(error);
+  } finally {
+    button.disabled = false;
+  }
 };
 
 invoke("master_fingerprint").then(fp => { byId("fp").textContent = fp; });

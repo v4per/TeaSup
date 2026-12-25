@@ -31,6 +31,10 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     let client = teasup_ipc::pipe::connect_client(&pipe, std::time::Duration::from_secs(10)).await?;
-    serve_stream(client, &cfg).await?;
+    if args.iter().any(|arg| arg == "--file-helper") {
+        teasup_worker::files::serve(client, &cfg).await?;
+    } else {
+        serve_stream(client, &cfg).await?;
+    }
     Ok(())
 }

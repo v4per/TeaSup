@@ -13,6 +13,7 @@ use teasup_transport::{framing, server_endpoint};
 pub mod audit;
 pub mod auth;
 pub mod discovery;
+pub mod files;
 mod network;
 pub mod network_recovery;
 pub mod reconcile;
@@ -194,6 +195,21 @@ pub async fn serve_connection(
             {
                 let resp = traffic::dispatch(&conn2, &env, &payload, &master_fp, &host).await;
                 send_reply(&mut send, &resp).await;
+                return;
+            }
+            if env.module == module::FILES
+                && matches!(env.body, Some(teasup_protocol::pb::envelope::Body::Request(_)))
+            {
+                if !host.auth.is_privileged(&master_fp) {
+                    host.audit.record(&master_fp, "files.distribute", "denied");
+                    send_reply(&mut send, &denied(&env, "forbidden: privileged master required")).await;
+                    return;
+                }
+                if env.action != "distribute" {
+                    send_reply(&mut send, &denied(&env, "unsupported file action")).await;
+                    return;
+                }
+                files::serve(env, &master_fp, &host, session, &mut send, &mut recv).await;
                 return;
             }
             if env.module == module::INPUT

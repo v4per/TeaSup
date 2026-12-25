@@ -5,6 +5,59 @@ use teasup_master_core::{parse_addr, AgentEntry, MasterCore};
 use teasup_service::{load_identities, serve_connection};
 use teasup_transport::server_endpoint;
 
+#[tokio::test]
+async fn distribute_file_sends_checked_frames_over_quic() {
+    use prost::Message;
+    use teasup_protocol::{file_transfer::FileVerifier, pb::file_frame::Kind};
+    let server_tls = teasup_transport::tls_identity(&teasup_crypto::Identity::generate()).unwrap();
+    let client_tls = teasup_transport::tls_identity(&teasup_crypto::Identity::generate()).unwrap();
+    let server = server_endpoint("127.0.0.1:0".parse().unwrap(), &server_tls, &client_tls.cert_der).unwrap();
+    let addr = server.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let conn = server.accept().await.unwrap().await.unwrap();
+        let (mut send, mut recv) = conn.accept_bi().await.unwrap();
+        let request = teasup_transport::framing::read_frame(&mut recv, teasup_common::limits::CONTROL_MAX)
+            .await
+            .unwrap();
+        let env = teasup_protocol::Envelope::decode(request.as_slice()).unwrap();
+        assert_eq!(env.module, "files");
+        let reply = teasup_protocol::response(&env.request_id, 0, "ready", vec![]);
+        teasup_transport::framing::write_frame(
+            &mut send,
+            &reply.encode_to_vec(),
+            teasup_common::limits::CONTROL_MAX,
+        )
+        .await
+        .unwrap();
+        let mut verifier = None;
+        for seq in 1..=3 {
+            let frame = teasup_transport::file_transfer::recv(&mut recv).await.unwrap();
+            match frame.kind.unwrap() {
+                Kind::Begin(begin) => verifier = Some(FileVerifier::new(&begin, 100).unwrap()),
+                Kind::Chunk(chunk) => verifier.as_mut().unwrap().chunk(&chunk).unwrap(),
+                Kind::End(end) => verifier.take().unwrap().finish(&end).unwrap(),
+            }
+            let reply = teasup_protocol::response(&seq.to_string(), 0, "ok", vec![]);
+            teasup_transport::framing::write_frame(
+                &mut send,
+                &reply.encode_to_vec(),
+                teasup_common::limits::CONTROL_MAX,
+            )
+            .await
+            .unwrap();
+        }
+        send.finish().unwrap();
+        let _ = send.stopped().await;
+    });
+    let path = std::env::temp_dir().join(format!("teasup-send-{}.txt", uuid::Uuid::new_v4()));
+    std::fs::write(&path, b"abc").unwrap();
+    let client = teasup_transport::client_endpoint(&client_tls, &server_tls.cert_der).unwrap();
+    let conn = teasup_transport::connect(&client, addr).await.unwrap();
+    teasup_master_core::distribute_file(&conn, &path).await.unwrap();
+    task.await.unwrap();
+    std::fs::remove_file(path).unwrap();
+}
+
 #[test]
 fn parse_addr_works() {
     let a = parse_addr("127.0.0.1", 11100).unwrap();

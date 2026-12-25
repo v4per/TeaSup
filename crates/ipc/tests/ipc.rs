@@ -1,6 +1,47 @@
 use teasup_ipc::{decode_ipc, encode_ipc, pipe_name, recv_frame, send_frame, SharedRing};
 use teasup_protocol::{request, IpcFrame};
 
+#[tokio::test]
+async fn dedicated_file_frames_are_bounded_and_do_not_accept_control() {
+    use teasup_protocol::pb::{file_frame::Kind, ipc_frame::Body};
+    use teasup_protocol::{FileChunk, FileFrame};
+    let make = |n| IpcFrame {
+        seq: 1,
+        body: Some(Body::File(FileFrame {
+            kind: Some(Kind::Chunk(FileChunk {
+                offset: 0,
+                data: vec![42; n],
+            })),
+        })),
+    };
+    let (mut writer, mut reader) = tokio::io::duplex(8192);
+    let sender = tokio::spawn(async move { send_frame(&mut writer, &make(300_000)).await });
+    let received = teasup_ipc::recv_file(&mut reader).await.unwrap();
+    sender.await.unwrap().unwrap();
+    assert!(
+        matches!(received.body, Some(Body::File(FileFrame { kind: Some(Kind::Chunk(ref c)) })) if c.data.len() == 300_000)
+    );
+    let (mut writer, _) = tokio::io::duplex(1);
+    assert!(
+        send_frame(&mut writer, &make(teasup_common::limits::FILE_CHUNK + 1))
+            .await
+            .is_err()
+    );
+    let (mut writer, mut reader) = tokio::io::duplex(1024);
+    let sender = tokio::spawn(async move {
+        send_frame(
+            &mut writer,
+            &IpcFrame {
+                seq: 0,
+                body: Some(Body::Envelope(request("system", "ping", vec![]))),
+            },
+        )
+        .await
+    });
+    assert!(teasup_ipc::recv_file(&mut reader).await.is_err());
+    sender.await.unwrap().unwrap();
+}
+
 #[test]
 fn ipc_frame_codec_roundtrip() {
     let env = request("system", "ping", b"hi".to_vec());
@@ -21,6 +62,12 @@ fn ipc_frame_codec_roundtrip() {
 fn pipe_name_is_session_scoped() {
     assert_eq!(pipe_name(3, "abc"), r"\\.\pipe\teasup-worker-3-abc");
     assert_ne!(pipe_name(1, "x"), pipe_name(2, "x"));
+}
+
+#[test]
+fn user_pipe_rejects_sddl_injection() {
+    let name = format!(r"\\.\pipe\teasup-invalid-sid-{}", std::process::id());
+    assert!(teasup_ipc::pipe::create_server_for_user(&name, "S-1-5-21)(A;;GA;;;WD").is_err());
 }
 
 #[test]

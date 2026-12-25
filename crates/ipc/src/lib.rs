@@ -22,6 +22,8 @@ pub fn pipe_name(session_id: u32, nonce: &str) -> String {
 
 /// Arbitrary but stable protocol tag for pipe messages.
 pub const PIPE_FRAME_MAX: usize = teasup_common::limits::CONTROL_MAX;
+/// File framing has bounded protobuf overhead in addition to the chunk limit.
+pub const PIPE_FILE_FRAME_MAX: usize = teasup_common::limits::FILE_CHUNK + PIPE_FRAME_MAX;
 
 /// Encode an `IpcFrame` as bytes.
 pub fn encode_ipc(frame: &IpcFrame) -> Result<Vec<u8>> {
@@ -37,15 +39,42 @@ pub fn decode_ipc(bytes: &[u8]) -> Result<IpcFrame> {
 
 /// Write an `IpcFrame` over an async stream (length-prefixed).
 pub async fn send_frame<W: AsyncWrite + Unpin>(w: &mut W, frame: &IpcFrame) -> Result<()> {
+    if let Some(teasup_protocol::pb::ipc_frame::Body::File(file)) = &frame.body {
+        validate_file_frame(file)?;
+    }
     let bytes = encode_ipc(frame)?;
-    let max = if matches!(frame.body, Some(teasup_protocol::pb::ipc_frame::Body::Media(_))) {
-        teasup_common::limits::MEDIA_MAX
-    } else {
-        PIPE_FRAME_MAX
+    let max = match frame.body {
+        Some(teasup_protocol::pb::ipc_frame::Body::Media(_)) => teasup_common::limits::MEDIA_MAX,
+        Some(teasup_protocol::pb::ipc_frame::Body::File(_)) => PIPE_FILE_FRAME_MAX,
+        _ => PIPE_FRAME_MAX,
     };
     write_frame(w, &bytes, max)
         .await
         .map_err(|e| Error::Ipc(e.to_string()))
+}
+
+/// Read a dedicated file channel. Oversized envelopes and media are rejected.
+pub async fn recv_file<R: AsyncRead + Unpin>(r: &mut R) -> Result<IpcFrame> {
+    let bytes = read_frame(r, PIPE_FILE_FRAME_MAX)
+        .await
+        .map_err(|e| Error::Ipc(e.to_string()))?;
+    let frame = decode_ipc(&bytes)?;
+    match &frame.body {
+        Some(teasup_protocol::pb::ipc_frame::Body::File(file)) => validate_file_frame(file)?,
+        _ => return Err(Error::Ipc("expected file frame".into())),
+    }
+    Ok(frame)
+}
+
+fn validate_file_frame(file: &teasup_protocol::FileFrame) -> Result<()> {
+    use teasup_protocol::pb::file_frame::Kind;
+    match &file.kind {
+        Some(Kind::Chunk(chunk)) if chunk.data.len() > teasup_common::limits::FILE_CHUNK => {
+            Err(Error::Ipc("file chunk too large".into()))
+        }
+        None => Err(Error::Ipc("empty file frame".into())),
+        _ => Ok(()),
+    }
 }
 
 /// Read an `IpcFrame` from an async stream.
@@ -123,8 +152,21 @@ pub mod pipe {
     /// SYSTEM + Administrators + the user this process runs as (needed for `--monitor`).
     /// Remote pipe clients are rejected.
     pub fn create_server(name: &str) -> Result<NamedPipeServer> {
+        create_server_with_sid(name, current_user_sid().as_deref())
+    }
+
+    /// Create a pipe restricted to SYSTEM, administrators and the intended user.
+    /// The caller must derive `sid` from the exact process token used to launch the client.
+    pub fn create_server_for_user(name: &str, sid: &str) -> Result<NamedPipeServer> {
+        if !sid.starts_with("S-1-") || !sid[4..].bytes().all(|b| b.is_ascii_digit() || b == b'-') {
+            return Err(Error::Ipc("invalid user SID".into()));
+        }
+        create_server_with_sid(name, Some(sid))
+    }
+
+    fn create_server_with_sid(name: &str, sid: Option<&str>) -> Result<NamedPipeServer> {
         let mut sddl = String::from("D:P(A;;GA;;;SY)(A;;GA;;;BA)");
-        if let Some(sid) = current_user_sid() {
+        if let Some(sid) = sid {
             sddl.push_str(&format!("(A;;GA;;;{sid})"));
         }
         let w = wide(&sddl);

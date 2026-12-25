@@ -19,6 +19,8 @@ use rustls::{DigitallySignedStruct, DistinguishedName, Error as TlsError, Signat
 use teasup_common::Result;
 use teasup_crypto::{Identity, TlsIdentity};
 
+pub mod file_transfer;
+
 #[allow(deprecated)]
 fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())

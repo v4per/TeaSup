@@ -75,6 +75,14 @@
     </table>
   </dialog>
 
+  <dialog id="file-send">
+    <h2>Отправить файл: <span id="file-agent"></span></h2>
+    <p>Файл будет помещён в «Документы» пользователя. Существующий файл не заменяется; размер до 256 МиБ.</p>
+    <label for="file-source">Полный путь к файлу на этом компьютере</label>
+    <input id="file-source" type="text" autocomplete="off" style="width:100%;box-sizing:border-box" />
+    <div><button id="file-submit" type="button">Отправить</button> <button id="file-close" type="button">Закрыть</button></div>
+    <p id="file-status" role="status" aria-live="polite"></p>
+  </dialog>
   <dialog id="traffic">
     <h2>Трафик</h2>
     <div class="row">
