@@ -34,20 +34,15 @@ async function stopSession() {
   }
 }
 
-async function start() {
-  await stopSession();
-  terminal.reset();
-  if (!target?.id) {
-    setStatus("Не выбран компьютер", "fail");
-    return;
-  }
-  const { cols, rows } = shape();
-  const ticket = crypto.randomUUID();
-  const session = active = { ticket };
+function channelFor(session) {
   const frames = new Channel();
   frames.onmessage = packet => {
     if (active !== session) return;
     const bytes = new Uint8Array(packet);
+    if (bytes[0] === 2) {
+      session.agent = new TextDecoder().decode(bytes.subarray(1));
+      return;
+    }
     if (bytes[0] === 1) {
       const code = new DataView(packet, 1, 4).getInt32(0, true);
       active = null;
@@ -56,27 +51,64 @@ async function start() {
     }
     terminal.write(bytes.subarray(1));
   };
-  setStatus("Подключение…");
+  return frames;
+}
+
+async function start() {
+  await stopSession();
+  terminal.reset();
+  if (!target?.id) {
+    setStatus("Не выбран компьютер", "fail");
+    return;
+  }
+  await connect({ tries: 0, agent: "" });
+}
+
+/// Open a shell (`agent` empty) or reattach to one that outlived the connection.
+async function connect({ tries, agent }) {
+  const { cols, rows } = shape();
+  if (agent) terminal.reset();
+  const ticket = crypto.randomUUID();
+  const session = active = { ticket, agent, tries };
+  const frames = channelFor(session);
+  setStatus(tries ? `Переподключение (${tries}/5)…` : "Подключение…");
   try {
-    await invoke("terminal_open", {
-      id: target.id,
-      ticket,
-      shell: byId("shell").value,
-      cols,
-      rows,
-      frames,
-    });
-  } catch (e) {
-    if (active === session) {
-      active = null;
-      setStatus(String(e), "fail");
-      terminal.writeln(`\r\n[ошибка] ${e}`);
+    if (agent) {
+      await invoke("terminal_attach", {
+        id: target.id,
+        ticket,
+        session: agent,
+        cols,
+        rows,
+        frames,
+      });
+    } else {
+      await invoke("terminal_open", {
+        id: target.id,
+        ticket,
+        shell: byId("shell").value,
+        cols,
+        rows,
+        frames,
+      });
     }
-  } finally {
     if (active === session) {
       active = null;
       setStatus("Поток завершён");
     }
+  } catch (e) {
+    if (active !== session) return;
+    active = null;
+    // The shell keeps running on the agent for a while after a link loss.
+    if (session.agent && tries < 5) {
+      setStatus(`Соединение потеряно, попытка ${tries + 1}/5…`, "fail");
+      setTimeout(() => {
+        if (!active && target?.id) connect({ tries: tries + 1, agent: session.agent });
+      }, 2000);
+      return;
+    }
+    setStatus(String(e), "fail");
+    terminal.writeln(`\r\n[ошибка] ${e}`);
   }
 }
 

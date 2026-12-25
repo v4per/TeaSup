@@ -528,14 +528,38 @@ impl MasterCore {
             conn.close(0u32.into(), b"terminal open failed");
             return Err(Error::Protocol("terminal.open returned no session id".into()));
         }
-        let recv = match conn.accept_uni().await {
-            Ok(r) => r,
+        accept_terminal(conn, id).await
+    }
+
+    /// Reattach to a shell that survived a dropped connection; the agent replays
+    /// the buffered scrollback before resuming live output.
+    pub async fn terminal_attach(&self, addr: SocketAddr, session: &str) -> Result<TerminalSession> {
+        let conn = self.connect(addr).await?;
+        let mut env = teasup_protocol::request(module::TERMINAL, action::ATTACH, Vec::new());
+        env.meta.insert("id".into(), session.to_string());
+        let payload = match send_request(&conn, &env).await {
+            Ok(resp) => match resp.body {
+                Some(teasup_protocol::pb::envelope::Body::Response(r)) if r.code == 0 => r.payload,
+                Some(teasup_protocol::pb::envelope::Body::Response(r)) => {
+                    conn.close(0u32.into(), b"terminal attach failed");
+                    return Err(Error::Protocol(r.message));
+                }
+                _ => {
+                    conn.close(0u32.into(), b"terminal attach failed");
+                    return Err(Error::Protocol("unexpected response".into()));
+                }
+            },
             Err(e) => {
-                conn.close(0u32.into(), b"terminal output missing");
-                return Err(Error::Transport(format!("accept_uni: {e}")));
+                conn.close(0u32.into(), b"terminal attach failed");
+                return Err(e);
             }
         };
-        Ok(TerminalSession { conn, id, recv })
+        let id = if payload.is_empty() {
+            session.to_string()
+        } else {
+            String::from_utf8_lossy(&payload).into_owned()
+        };
+        accept_terminal(conn, id).await
     }
 
     /// Run a one-shot script on an agent and collect stdout/stderr/exit code.
@@ -831,6 +855,18 @@ pub struct TerminalSession {
     conn: quinn::Connection,
     id: String,
     recv: quinn::RecvStream,
+}
+
+/// Accept the agent's output uni-stream for a freshly opened or reattached shell.
+async fn accept_terminal(conn: quinn::Connection, id: String) -> Result<TerminalSession> {
+    let recv = match conn.accept_uni().await {
+        Ok(r) => r,
+        Err(e) => {
+            conn.close(0u32.into(), b"terminal output missing");
+            return Err(Error::Transport(format!("accept_uni: {e}")));
+        }
+    };
+    Ok(TerminalSession { conn, id, recv })
 }
 
 impl TerminalSession {

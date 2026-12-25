@@ -497,3 +497,61 @@ async fn terminal_interactive_roundtrip() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+#[ignore = "spawns a live teasup-service with an interactive ConPTY shell"]
+async fn terminal_reattach_after_disconnect() {
+    use std::time::Duration;
+    let dir = std::env::temp_dir().join(format!("teasup-term-reattach-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let core = MasterCore::new(&dir).unwrap();
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let addr = socket.local_addr().unwrap();
+    drop(socket);
+    let exe = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/teasup-service.exe");
+    let mut service = tokio::process::Command::new(exe)
+        .args(["--monitor", "--listen", &addr.to_string(), "--keys-dir"])
+        .arg(&dir)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(30), async {
+        let mut term = core.terminal_open(addr, "cmd", 80, 24).await.unwrap();
+        let id = term.id().to_string();
+        term.write(b"echo teasup-reattach-marker\r\n").await.unwrap();
+        let mut seen = Vec::new();
+        while !String::from_utf8_lossy(&seen).contains("teasup-reattach-marker") {
+            let frame = term.next_frame().await.unwrap();
+            seen.extend_from_slice(&frame.data);
+        }
+        // Simulate a link loss: the connection dies, the shell must not.
+        term.connection().close(0u32.into(), b"link lost");
+        drop(term);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let mut again = core.terminal_attach(addr, &id).await.unwrap();
+        again.write(b"echo teasup-after-reattach\r\n").await.unwrap();
+        let mut replay = Vec::new();
+        while !String::from_utf8_lossy(&replay).contains("teasup-after-reattach") {
+            let frame = again.next_frame().await.unwrap();
+            replay.extend_from_slice(&frame.data);
+        }
+        again.close().await.unwrap();
+        replay
+    })
+    .await
+    .unwrap();
+    let _ = service.kill().await;
+    let replay = String::from_utf8_lossy(&result);
+    assert!(
+        replay.contains("teasup-reattach-marker"),
+        "missing scrollback replay"
+    );
+    assert!(
+        replay.contains("teasup-after-reattach"),
+        "attach lost live output"
+    );
+    for file in ["master.seed", "service.seed"] {
+        let _ = std::fs::remove_file(dir.join(file));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -45,6 +45,7 @@ pub mod action {
     pub const SYNC_CONFIG: &str = "sync_config";
     // terminal
     pub const OPEN: &str = "open";
+    pub const ATTACH: &str = "attach";
     pub const WRITE: &str = "write";
     pub const RESIZE: &str = "resize";
     pub const CLOSE: &str = "close";

@@ -2,11 +2,12 @@
 //! Runs in the service process (SYSTEM when installed) with a sanitized
 //! environment; only privileged masters may call it (audited to `audit.log`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
 use std::os::windows::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use prost::Message;
 use teasup_common::{limits::CONTROL_MAX, Error, Result};
@@ -25,6 +26,11 @@ const MAX_OUT: usize = 64 * 1024;
 const DEFAULT_TIMEOUT_SEC: u32 = 60;
 const DEFAULT_COLS: u32 = 120;
 const DEFAULT_ROWS: u32 = 30;
+/// Scrollback kept for a detached session so a reattach can replay the screen.
+const MAX_SCROLLBACK: usize = 256 * 1024;
+/// How long a detached shell survives without a master before it is killed.
+const DETACH_TTL: Duration = Duration::from_secs(600);
+const MAX_SESSIONS: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Shell {
@@ -71,6 +77,7 @@ pub async fn dispatch(
     }
     let result: Result<Vec<u8>> = match env.action.as_str() {
         action::OPEN => open(conn, payload, master, host).await,
+        action::ATTACH => attach(conn, &env.meta, master, host).await,
         action::WRITE => write(payload, &env.meta).await,
         action::RESIZE => resize(payload, &env.meta),
         action::CLOSE => close(&env.meta, master, host),
@@ -90,6 +97,23 @@ fn session_id(meta: &HashMap<String, String>) -> Result<String> {
         .ok_or_else(|| Error::InvalidInput("missing session id".into()))
 }
 
+/// Shared state of one shell. The reader keeps pumping output while no master is
+/// attached, so a dropped connection can reattach and replay the scrollback.
+struct Live {
+    session: Arc<Session>,
+    scrollback: VecDeque<u8>,
+    subscriber: Option<(u64, tokio::sync::mpsc::Sender<Output>)>,
+    generation: u64,
+    exit: Option<i32>,
+    /// When the last master detached; `None` while someone is attached.
+    detached: Option<Instant>,
+}
+
+enum Output {
+    Data(Vec<u8>),
+    Done(i32),
+}
+
 async fn open(conn: &quinn::Connection, payload: &[u8], master: &str, host: &Host) -> Result<Vec<u8>> {
     let req =
         TerminalOpen::decode(payload).map_err(|e| Error::InvalidInput(format!("terminal.open: {e}")))?;
@@ -98,38 +122,196 @@ async fn open(conn: &quinn::Connection, payload: &[u8], master: &str, host: &Hos
     let rows = if req.rows == 0 { DEFAULT_ROWS } else { req.rows };
     validate_size(cols, rows)?;
 
-    let pty = spawn_conpty(shell, cols, rows)?;
-    let process = pty.session.process.clone();
     let id = uuid::Uuid::new_v4().to_string();
-    sessions()
-        .lock()
-        .unwrap()
-        .insert(id.clone(), Arc::new(pty.session));
-    let mut send = match conn.open_uni().await {
-        Ok(s) => s,
-        Err(e) => {
-            sessions().lock().unwrap().remove(&id);
-            return Err(Error::Transport(format!("open_uni: {e}")));
+    let pty = spawn_conpty(shell, cols, rows)?;
+    let live = Arc::new(StdMutex::new(Live {
+        session: Arc::new(pty.session),
+        scrollback: VecDeque::new(),
+        subscriber: None,
+        generation: 0,
+        exit: None,
+        detached: Some(Instant::now()),
+    }));
+    {
+        let mut map = sessions().lock().unwrap();
+        if map.len() >= MAX_SESSIONS {
+            return Err(Error::InvalidInput("too many terminal sessions".into()));
         }
-    };
+        map.insert(id.clone(), live.clone());
+    }
+    spawn_reader(live.clone(), pty.output, id.clone());
+    if let Err(e) = connect_stream(conn, live, &id).await {
+        terminate(&id);
+        return Err(e);
+    }
     host.audit.record(
         master,
         "terminal.open",
         &format!("shell={} cols={cols} rows={rows} session={id}", shell.as_str()),
     );
-    let relay_id = id.clone();
-    tokio::spawn(async move {
-        relay_output(&mut send, pty.output, process, &relay_id).await;
-    });
     Ok(id.into_bytes())
 }
 
-async fn relay_output(
-    send: &mut quinn::SendStream,
-    output: OwnedHandle,
-    process: Arc<OwnedHandle>,
-    id: &str,
+async fn attach(
+    conn: &quinn::Connection,
+    meta: &HashMap<String, String>,
+    master: &str,
+    host: &Host,
+) -> Result<Vec<u8>> {
+    let id = session_id(meta)?;
+    let live = get_live(&id)?;
+    connect_stream(conn, live, &id).await?;
+    host.audit
+        .record(master, "terminal.attach", &format!("session={id}"));
+    Ok(id.into_bytes())
+}
+
+/// Point the shell's output at `conn`, replaying the scrollback first.
+async fn connect_stream(conn: &quinn::Connection, live: Arc<StdMutex<Live>>, id: &str) -> Result<()> {
+    let send = conn
+        .open_uni()
+        .await
+        .map_err(|e| Error::Transport(format!("open_uni: {e}")))?;
+    let (generation, scrollback, done, rx) = {
+        let mut l = live.lock().unwrap();
+        let scrollback: Vec<u8> = l.scrollback.iter().copied().collect();
+        match l.exit {
+            Some(code) => (0, scrollback, Some(code), None),
+            None => {
+                l.generation += 1;
+                let generation = l.generation;
+                let (tx, rx) = tokio::sync::mpsc::channel(64);
+                l.subscriber = Some((generation, tx));
+                l.detached = None;
+                (generation, scrollback, None, Some(rx))
+            }
+        }
+    };
+    let attach = Attach {
+        generation,
+        scrollback,
+        done,
+        rx,
+    };
+    let id = id.to_string();
+    let conn = conn.clone();
+    tokio::spawn(async move {
+        forward(conn, send, live, attach, id).await;
+    });
+    Ok(())
+}
+
+/// One attachment's handoff from `connect_stream` to `forward`.
+struct Attach {
+    generation: u64,
+    scrollback: Vec<u8>,
+    done: Option<i32>,
+    rx: Option<tokio::sync::mpsc::Receiver<Output>>,
+}
+
+/// Write one attachment's frames until the shell ends (with `done`), the master
+/// goes away, or a newer attachment replaces this one.
+async fn forward(
+    conn: quinn::Connection,
+    mut send: quinn::SendStream,
+    live: Arc<StdMutex<Live>>,
+    attach: Attach,
+    id: String,
 ) {
+    let Attach {
+        generation,
+        scrollback,
+        done,
+        mut rx,
+    } = attach;
+    let mut ended = false;
+    let mut ok = true;
+    for chunk in scrollback.chunks(16 * 1024) {
+        let frame = TerminalFrame {
+            data: chunk.to_vec(),
+            done: false,
+            exit_code: 0,
+        };
+        if write_terminal_frame(&mut send, frame).await.is_err() {
+            ok = false;
+            break;
+        }
+    }
+    if ok {
+        if let Some(code) = done {
+            let frame = TerminalFrame {
+                data: Vec::new(),
+                done: true,
+                exit_code: code,
+            };
+            ended = write_terminal_frame(&mut send, frame).await.is_ok();
+        } else if let Some(rx) = rx.as_mut() {
+            loop {
+                // A silent connection drop never fails a write: watch it directly.
+                let msg = tokio::select! {
+                    msg = rx.recv() => msg,
+                    _ = conn.closed() => None,
+                };
+                let Some(msg) = msg else { break };
+                let (frame, last) = match msg {
+                    Output::Data(data) => (
+                        TerminalFrame {
+                            data,
+                            done: false,
+                            exit_code: 0,
+                        },
+                        false,
+                    ),
+                    Output::Done(code) => (
+                        TerminalFrame {
+                            data: Vec::new(),
+                            done: true,
+                            exit_code: code,
+                        },
+                        true,
+                    ),
+                };
+                if write_terminal_frame(&mut send, frame).await.is_err() {
+                    break;
+                }
+                if last {
+                    ended = true;
+                    break;
+                }
+            }
+        }
+    }
+    let mut detach = false;
+    {
+        let mut l = live.lock().unwrap();
+        if l.subscriber.as_ref().is_some_and(|(g, _)| *g == generation) {
+            l.subscriber = None;
+            if !ended {
+                l.detached = Some(Instant::now());
+                detach = true;
+            }
+        }
+    }
+    if detach {
+        spawn_expiry(id, live);
+        return;
+    }
+    let _ = send.finish();
+    if ended {
+        let _ = send.stopped().await;
+        // Exit code delivered: the shell must not be reattached.
+        terminate(&id);
+    }
+}
+
+async fn write_terminal_frame(send: &mut quinn::SendStream, frame: TerminalFrame) -> Result<()> {
+    teasup_transport::framing::write_frame(send, &frame.encode_to_vec(), CONTROL_MAX)
+        .await
+        .map_err(|e| Error::Transport(format!("terminal frame: {e}")))
+}
+
+/// Read the shell's output into the scrollback and the current subscriber.
+fn spawn_reader(live: Arc<StdMutex<Live>>, output: OwnedHandle, id: String) {
     let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(32);
     let reader = tokio::task::spawn_blocking(move || {
         let mut buf = [0u8; 16 * 1024];
@@ -144,41 +326,67 @@ async fn relay_output(
             }
         }
     });
-    let mut alive = true;
-    while let Some(data) = rx.recv().await {
-        if !alive {
-            continue;
+    tokio::spawn(async move {
+        while let Some(chunk) = rx.recv().await {
+            let mut overflowed = false;
+            {
+                let mut l = live.lock().unwrap();
+                l.scrollback.extend(chunk.iter());
+                while l.scrollback.len() > MAX_SCROLLBACK {
+                    l.scrollback.pop_front();
+                }
+                if let Some((_, tx)) = &l.subscriber {
+                    if tx.try_send(Output::Data(chunk)).is_err() {
+                        // A stalled master must not block the shell: detach it.
+                        l.subscriber = None;
+                        l.detached = Some(Instant::now());
+                        overflowed = true;
+                    }
+                }
+            }
+            if overflowed {
+                spawn_expiry(id.clone(), live.clone());
+            }
         }
-        let frame = TerminalFrame {
-            data,
-            done: false,
-            exit_code: 0,
-        };
-        if teasup_transport::framing::write_frame(send, &frame.encode_to_vec(), CONTROL_MAX)
+        let _ = reader.await;
+        let session = live.lock().unwrap().session.clone();
+        let (code, _) = tokio::task::spawn_blocking(move || wait_exit_code(&session.process, u32::MAX))
             .await
-            .is_err()
-        {
-            // Master is gone: kill the shell so the reader sees EOF.
-            alive = false;
-            sessions().lock().unwrap().remove(id);
+            .unwrap_or((-1, false));
+        let mut l = live.lock().unwrap();
+        l.exit = Some(code);
+        if let Some((_, tx)) = &l.subscriber {
+            if tx.try_send(Output::Done(code)).is_err() {
+                l.subscriber = None;
+            }
         }
-    }
-    let _ = reader.await;
-    let (code, _) = tokio::task::spawn_blocking(move || wait_exit_code(&process, u32::MAX))
-        .await
-        .unwrap_or((-1, false));
-    if alive {
-        let done = TerminalFrame {
-            data: Vec::new(),
-            done: true,
-            exit_code: code,
+    });
+}
+
+/// Kill a detached shell after `DETACH_TTL` so orphaned SYSTEM shells cannot pile up.
+fn spawn_expiry(id: String, live: Arc<StdMutex<Live>>) {
+    tokio::spawn(async move {
+        tokio::time::sleep(DETACH_TTL).await;
+        let expired = {
+            let l = live.lock().unwrap();
+            l.detached.is_some_and(|t| t.elapsed() >= DETACH_TTL)
         };
-        let _ = teasup_transport::framing::write_frame(send, &done.encode_to_vec(), CONTROL_MAX).await;
-        let _ = send.finish();
-        // Wait until the peer consumed the final frame before dropping the stream.
-        let _ = send.stopped().await;
+        if expired {
+            terminate(&id);
+        }
+    });
+}
+
+/// Kill the shell (if any) and forget the session.
+fn terminate(id: &str) -> bool {
+    let live = sessions().lock().unwrap().remove(id);
+    match live {
+        Some(live) => {
+            live.lock().unwrap().session.kill();
+            true
+        }
+        None => false,
     }
-    sessions().lock().unwrap().remove(id);
 }
 
 async fn write(payload: &[u8], meta: &HashMap<String, String>) -> Result<Vec<u8>> {
@@ -207,8 +415,7 @@ fn resize(payload: &[u8], meta: &HashMap<String, String>) -> Result<Vec<u8>> {
 
 fn close(meta: &HashMap<String, String>, master: &str, host: &Host) -> Result<Vec<u8>> {
     let id = session_id(meta)?;
-    let removed = sessions().lock().unwrap().remove(&id);
-    if removed.is_none() {
+    if !terminate(&id) {
         return Err(Error::InvalidInput("unknown terminal session".into()));
     }
     host.audit
@@ -249,6 +456,12 @@ async fn exec(payload: &[u8], master: &str, host: &Host) -> Result<Vec<u8>> {
 }
 
 fn get_session(id: &str) -> Result<Arc<Session>> {
+    let live = get_live(id)?;
+    let session = live.lock().unwrap().session.clone();
+    Ok(session)
+}
+
+fn get_live(id: &str) -> Result<Arc<StdMutex<Live>>> {
     sessions()
         .lock()
         .unwrap()
@@ -264,8 +477,8 @@ fn validate_size(cols: u32, rows: u32) -> Result<()> {
     Ok(())
 }
 
-fn sessions() -> &'static StdMutex<HashMap<String, Arc<Session>>> {
-    static SESSIONS: OnceLock<StdMutex<HashMap<String, Arc<Session>>>> = OnceLock::new();
+fn sessions() -> &'static StdMutex<HashMap<String, Arc<StdMutex<Live>>>> {
+    static SESSIONS: OnceLock<StdMutex<HashMap<String, Arc<StdMutex<Live>>>>> = OnceLock::new();
     SESSIONS.get_or_init(|| StdMutex::new(HashMap::new()))
 }
 
@@ -347,6 +560,15 @@ impl Session {
             Y: rows as i16,
         };
         unsafe { ResizePseudoConsole(HPCON(self.conpty), size) }.map_err(win)
+    }
+
+    /// Terminate the shell; closing the pseudoconsole in `Drop` then ends its
+    /// output pipe so the reader exits.
+    fn kill(&self) {
+        use windows::Win32::System::Threading::TerminateProcess;
+        unsafe {
+            let _ = TerminateProcess(self.process.raw(), 1);
+        }
     }
 }
 

@@ -376,13 +376,51 @@ async fn terminal_open(
     if state.terminals.lock().await.len() >= 4 {
         return Err("terminal limit".into());
     }
-    let mut term = tokio::time::timeout(
+    let term = tokio::time::timeout(
         std::time::Duration::from_secs(15),
         state.core.terminal_open(addr, &shell, cols, rows),
     )
     .await
     .map_err(|_| "terminal open timeout".to_string())?
     .map_err(|e| e.to_string())?;
+    pump_terminal(&state, ticket, term, frames).await
+}
+
+/// Reattach to a shell that survived a dropped connection; the agent replays
+/// its scrollback first so the webview rebuilds the screen.
+#[tauri::command]
+async fn terminal_attach(
+    state: State<'_, AppState>,
+    id: String,
+    ticket: String,
+    session: String,
+    cols: u32,
+    rows: u32,
+    frames: tauri::ipc::Channel<tauri::ipc::Response>,
+) -> Result<(), String> {
+    let addr = agent_addr(&state, &id).await?;
+    if state.terminals.lock().await.len() >= 4 {
+        return Err("terminal limit".into());
+    }
+    let term = tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        state.core.terminal_attach(addr, &session),
+    )
+    .await
+    .map_err(|_| "terminal attach timeout".to_string())?
+    .map_err(|e| e.to_string())?;
+    term.resize(cols, rows).await.map_err(|e| e.to_string())?;
+    pump_terminal(&state, ticket, term, frames).await
+}
+
+/// Register the ticket, stream frames to the webview and clean up when the
+/// stream ends or the webview closes the ticket.
+async fn pump_terminal(
+    state: &AppState,
+    ticket: String,
+    mut term: teasup_master_core::TerminalSession,
+    frames: tauri::ipc::Channel<tauri::ipc::Response>,
+) -> Result<(), String> {
     let conn = term.connection();
     let term_id = term.id().to_string();
     let (tx, rx) = tokio::sync::oneshot::channel();
@@ -394,6 +432,14 @@ async fn terminal_open(
             stop: tx,
         },
     );
+    // Packet 2 tells the webview which agent-side session this ticket drives
+    // (needed to reattach after a connection loss).
+    let mut hello = Vec::with_capacity(1 + term_id.len());
+    hello.push(2u8);
+    hello.extend_from_slice(term_id.as_bytes());
+    frames
+        .send(tauri::ipc::Response::new(hello))
+        .map_err(|e| e.to_string())?;
     let stream = async {
         loop {
             let frame = term.next_frame().await.map_err(|e| e.to_string())?;
@@ -556,6 +602,7 @@ fn main() {
             open_control,
             open_terminal,
             terminal_open,
+            terminal_attach,
             terminal_write,
             terminal_resize,
             terminal_close,
