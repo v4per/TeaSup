@@ -105,6 +105,8 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 
 Windows Service entry point включён в сборку по умолчанию (feature `service`); исполняемый файл, запущенный планировщиком служб с `--service`, обслуживает SCM и использует `%ProgramData%\TeaSup\keys` и `0.0.0.0:11100`. Сборка без службы: `cargo build -p teasup-service --no-default-features --locked`.
 
+GitHub Actions запускает Windows CI при push, pull request и вручную: форматирование, Clippy, тесты, сборку и проверку синтаксиса JavaScript. Игнорируемые тесты и проверка службы под SYSTEM на отдельном стенде в этот CI не входят.
+
 В каталоге ключей агента `allowed_masters.txt` (по одному hex-отпечатку мастера в строке, `#` — комментарий) задаёт список доверенных мастеров для `auth.hello`. Если файла нет, доверенным считается закреплённый мастер из `master.seed`. Транспорт по-прежнему принимает только закреплённый сертификат мастера.
 
 Protobuf-компилятор подключён через `protoc-bin-vendored`. Для запуска Master нужен WebView2 Runtime. Tauri встраивает статические файлы из `ui/` при сборке.
