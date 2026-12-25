@@ -12,7 +12,7 @@ pub use codec::{decode_frame, encode_frame, read_frame, write_frame, FrameError}
 pub use constants::{action, module, Action, Module, ProtocolError};
 pub use pb::{
     Envelope, Event, FileBegin, FileChunk, FileEnd, FileFrame, InputEvent, IpcFrame, MediaFrame, Request,
-    Response,
+    Response, TerminalData, TerminalExec, TerminalExecResult, TerminalFrame, TerminalOpen, TerminalResize,
 };
 
 /// Input lock modes (`input.lock` payload): plain hook lock vs. black overlay.

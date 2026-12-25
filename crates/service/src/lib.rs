@@ -2,7 +2,6 @@
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use prost::Message;
@@ -11,10 +10,12 @@ use teasup_crypto::{store, Identity, TlsIdentity};
 use teasup_protocol::{action, module, Envelope};
 use teasup_transport::{framing, server_endpoint};
 
+pub mod audit;
 pub mod auth;
 pub mod discovery;
 pub mod reconcile;
 pub mod session;
+mod terminal;
 
 pub struct ServiceConfig {
     pub listen: SocketAddr,
@@ -34,7 +35,7 @@ impl Default for ServiceConfig {
 /// Ed25519 fingerprint against `allowed_masters.txt` (or the pinned master).
 #[derive(Clone)]
 pub struct Auth {
-    allowed: Arc<Vec<String>>,
+    allowed: Arc<Vec<auth::Master>>,
     pinned: String,
 }
 
@@ -49,6 +50,18 @@ impl Auth {
     pub fn allows(&self, fingerprint: &str) -> bool {
         auth::is_allowed(&self.allowed, &self.pinned, fingerprint)
     }
+
+    /// Host modules (terminal, usb, firewall, power) are privileged-only.
+    pub fn is_privileged(&self, fingerprint: &str) -> bool {
+        auth::is_privileged(&self.allowed, &self.pinned, fingerprint)
+    }
+}
+
+/// Everything privileged host modules need: master authorization + audit log.
+#[derive(Clone)]
+pub struct Host {
+    pub auth: Auth,
+    pub audit: audit::Audit,
 }
 
 /// Load or create the service + pinned master identities in `dir`.
@@ -102,21 +115,28 @@ fn decode(bytes: &[u8]) -> Result<Envelope> {
     Envelope::decode(bytes).map_err(|e| Error::Protocol(e.to_string()))
 }
 
+async fn send_reply(send: &mut quinn::SendStream, resp: &Envelope) {
+    if let Ok(out) = encode(resp) {
+        let _ = framing::write_frame(send, &out, CONTROL_MAX).await;
+        let _ = send.finish();
+    }
+}
+
 /// Serve one QUIC connection: `auth.hello` first, then request envelopes.
 ///
 /// Capture requests target `session` when given (`--monitor`), otherwise the
 /// first active interactive session (the SCM service runs in Session 0).
 pub async fn serve_connection(
     conn: quinn::Connection,
-    auth: Auth,
+    host: Host,
     session: Option<u32>,
     lock: Arc<reconcile::Reconcile>,
 ) {
-    let authed = Arc::new(AtomicBool::new(false));
+    let master: Arc<std::sync::Mutex<Option<String>>> = Arc::new(std::sync::Mutex::new(None));
     while let Ok((mut send, mut recv)) = conn.accept_bi().await {
         let conn2 = conn.clone();
-        let auth = auth.clone();
-        let authed = authed.clone();
+        let host = host.clone();
+        let master = master.clone();
         let lock = lock.clone();
         tokio::spawn(async move {
             let req_bytes = match framing::read_frame(&mut recv, CONTROL_MAX).await {
@@ -131,11 +151,10 @@ pub async fn serve_connection(
                 Some(teasup_protocol::pb::envelope::Body::Request(r)) => r.payload.clone(),
                 _ => Vec::new(),
             };
-            let is_hello = env.module == module::SYSTEM && env.action == action::HELLO;
-            if is_hello {
-                let fp = String::from_utf8_lossy(&payload);
-                let resp = if auth.allows(fp.trim()) {
-                    authed.store(true, Ordering::SeqCst);
+            if env.module == module::SYSTEM && env.action == action::HELLO {
+                let fp = String::from_utf8_lossy(&payload).trim().to_owned();
+                let resp = if host.auth.allows(&fp) {
+                    *master.lock().unwrap() = Some(fp);
                     let mut r = teasup_protocol::response(&env.request_id, 0, "auth.ok", b"ok".to_vec());
                     r.module = env.module.clone();
                     r.action = env.action.clone();
@@ -144,28 +163,25 @@ pub async fn serve_connection(
                     tracing::warn!(peer = %conn2.remote_address(), "auth.hello: unknown master");
                     denied(&env, "AUTH_DENIED")
                 };
-                if let Ok(out) = encode(&resp) {
-                    let _ = framing::write_frame(&mut send, &out, CONTROL_MAX).await;
-                    let _ = send.finish();
-                }
+                send_reply(&mut send, &resp).await;
                 return;
             }
-            if !authed.load(Ordering::SeqCst) {
-                let resp = denied(&env, "AUTH_DENIED");
-                if let Ok(out) = encode(&resp) {
-                    let _ = framing::write_frame(&mut send, &out, CONTROL_MAX).await;
-                    let _ = send.finish();
-                }
+            let Some(master_fp) = master.lock().unwrap().clone() else {
+                send_reply(&mut send, &denied(&env, "AUTH_DENIED")).await;
+                return;
+            };
+            if env.module == module::TERMINAL
+                && matches!(env.body, Some(teasup_protocol::pb::envelope::Body::Request(_)))
+            {
+                let resp = terminal::dispatch(&conn2, &env, &payload, &master_fp, &host).await;
+                send_reply(&mut send, &resp).await;
                 return;
             }
             if env.module == module::INPUT
                 && matches!(env.body, Some(teasup_protocol::pb::envelope::Body::Request(_)))
             {
                 let resp = input_dispatch(&env, &payload, &lock).await;
-                if let Ok(out) = encode(&resp) {
-                    let _ = framing::write_frame(&mut send, &out, CONTROL_MAX).await;
-                    let _ = send.finish();
-                }
+                send_reply(&mut send, &resp).await;
                 return;
             }
             if env.module == module::CAPTURE
@@ -180,10 +196,7 @@ pub async fn serve_connection(
                         teasup_protocol::response(&env.request_id, -1, "no active session", vec![]);
                     resp.module = env.module.clone();
                     resp.action = env.action.clone();
-                    if let Ok(out) = encode(&resp) {
-                        let _ = framing::write_frame(&mut send, &out, CONTROL_MAX).await;
-                        let _ = send.finish();
-                    }
+                    send_reply(&mut send, &resp).await;
                     return;
                 };
                 if env.action == action::START {
@@ -191,17 +204,11 @@ pub async fn serve_connection(
                     return;
                 }
                 let resp = monitor::call(env, sid).await;
-                if let Ok(out) = encode(&resp) {
-                    let _ = framing::write_frame(&mut send, &out, CONTROL_MAX).await;
-                    let _ = send.finish();
-                }
+                send_reply(&mut send, &resp).await;
                 return;
             }
             let resp = dispatch(&env, &payload);
-            if let Ok(out) = encode(&resp) {
-                let _ = framing::write_frame(&mut send, &out, CONTROL_MAX).await;
-                let _ = send.finish();
-            }
+            send_reply(&mut send, &resp).await;
         });
     }
 }
@@ -317,10 +324,15 @@ async fn listen(cfg: ServiceConfig, session: Option<u32>) -> Result<()> {
     ));
     lock.spawn_supervisor();
 
+    let host = Host {
+        auth,
+        audit: audit::Audit::new(&cfg.keys_dir),
+    };
+
     while let Some(incoming) = ep.accept().await {
         if let Ok(conn) = incoming.await {
             tracing::info!(peer = %conn.remote_address(), "client connected");
-            tokio::spawn(serve_connection(conn, auth.clone(), session, lock.clone()));
+            tokio::spawn(serve_connection(conn, host.clone(), session, lock.clone()));
         }
     }
     Ok(())

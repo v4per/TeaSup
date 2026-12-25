@@ -22,7 +22,10 @@ use teasup_common::{
     Error, Result,
 };
 use teasup_crypto::{store, Identity, TlsIdentity};
-use teasup_protocol::{action, module, Envelope, MediaFrame};
+use teasup_protocol::{
+    action, module, Envelope, MediaFrame, TerminalData, TerminalExec, TerminalExecResult, TerminalFrame,
+    TerminalOpen, TerminalResize,
+};
 use teasup_transport::{client_endpoint, connect, framing};
 
 pub use address::{mac_bytes, normalize_mac, validate_address};
@@ -205,6 +208,68 @@ pub async fn unlock_input(conn: &quinn::Connection) -> Result<String> {
 pub async fn input_lock_state(conn: &quinn::Connection) -> Result<String> {
     let payload = command(conn, module::INPUT, action::STATE, Vec::new()).await?;
     Ok(String::from_utf8_lossy(&payload).into_owned())
+}
+
+/// Send one `terminal.*` request that carries a session id in `meta["id"]`.
+async fn terminal_request(
+    conn: &quinn::Connection,
+    action_name: &str,
+    id: &str,
+    payload: Vec<u8>,
+) -> Result<()> {
+    let mut env = teasup_protocol::request(module::TERMINAL, action_name, payload);
+    env.meta.insert("id".into(), id.to_string());
+    let resp = send_request(conn, &env).await?;
+    match resp.body {
+        Some(teasup_protocol::pb::envelope::Body::Response(r)) if r.code == 0 => Ok(()),
+        Some(teasup_protocol::pb::envelope::Body::Response(r)) => Err(Error::Protocol(r.message)),
+        _ => Err(Error::Protocol("unexpected response".into())),
+    }
+}
+
+/// Write bytes into an open terminal session.
+pub async fn terminal_write(conn: &quinn::Connection, id: &str, data: &[u8]) -> Result<()> {
+    if data.is_empty() || data.len() > 64 * 1024 {
+        return Err(Error::InvalidInput("terminal write: bad data size".into()));
+    }
+    terminal_request(
+        conn,
+        action::WRITE,
+        id,
+        TerminalData { data: data.to_vec() }.encode_to_vec(),
+    )
+    .await
+}
+
+/// Resize an open terminal session.
+pub async fn terminal_resize(conn: &quinn::Connection, id: &str, cols: u32, rows: u32) -> Result<()> {
+    terminal_request(
+        conn,
+        action::RESIZE,
+        id,
+        TerminalResize { cols, rows }.encode_to_vec(),
+    )
+    .await
+}
+
+/// Close an open terminal session on the agent.
+pub async fn terminal_close(conn: &quinn::Connection, id: &str) -> Result<()> {
+    terminal_request(conn, action::CLOSE, id, Vec::new()).await
+}
+
+/// One row of a mass `exec` run (rendered as a table in the master UI).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ExecRow {
+    pub id: String,
+    pub name: String,
+    pub ok: bool,
+    pub exit_code: i32,
+    pub timed_out: bool,
+    pub truncated: bool,
+    pub stdout: String,
+    pub stderr: String,
+    /// Transport/host-level failure (the script never ran).
+    pub message: String,
 }
 
 /// Master state: identities, pinned peer cert, catalog, live connections.
@@ -435,6 +500,63 @@ impl MasterCore {
         let result = input_lock_state(&conn).await;
         conn.close(0u32.into(), b"input state");
         result
+    }
+
+    /// Open an interactive ConPTY shell on an agent (privileged masters only).
+    pub async fn terminal_open(
+        &self,
+        addr: SocketAddr,
+        shell: &str,
+        cols: u32,
+        rows: u32,
+    ) -> Result<TerminalSession> {
+        let conn = self.connect(addr).await?;
+        let req = TerminalOpen {
+            shell: shell.to_string(),
+            cols,
+            rows,
+        };
+        let payload = match command(&conn, module::TERMINAL, action::OPEN, req.encode_to_vec()).await {
+            Ok(p) => p,
+            Err(e) => {
+                conn.close(0u32.into(), b"terminal open failed");
+                return Err(e);
+            }
+        };
+        let id = String::from_utf8_lossy(&payload).into_owned();
+        if id.is_empty() {
+            conn.close(0u32.into(), b"terminal open failed");
+            return Err(Error::Protocol("terminal.open returned no session id".into()));
+        }
+        let recv = match conn.accept_uni().await {
+            Ok(r) => r,
+            Err(e) => {
+                conn.close(0u32.into(), b"terminal output missing");
+                return Err(Error::Transport(format!("accept_uni: {e}")));
+            }
+        };
+        Ok(TerminalSession { conn, id, recv })
+    }
+
+    /// Run a one-shot script on an agent and collect stdout/stderr/exit code.
+    pub async fn terminal_exec(
+        &self,
+        addr: SocketAddr,
+        shell: &str,
+        script: &str,
+        timeout_sec: u32,
+    ) -> Result<teasup_protocol::TerminalExecResult> {
+        let conn = self.connect(addr).await?;
+        let req = TerminalExec {
+            shell: shell.to_string(),
+            script: script.to_string(),
+            timeout_sec,
+        };
+        let payload = command(&conn, module::TERMINAL, action::EXEC, req.encode_to_vec()).await;
+        conn.close(0u32.into(), b"terminal exec done");
+        let payload = payload?;
+        TerminalExecResult::decode(payload.as_slice())
+            .map_err(|e| Error::Protocol(format!("exec result: {e}")))
     }
 
     /// Ping an agent by address; returns `ok` and the response message.
@@ -700,5 +822,44 @@ impl Control {
 
     pub async fn lock_state(&self) -> Result<String> {
         input_lock_state(&self.0).await
+    }
+}
+
+/// Interactive ConPTY session: shell output arrives on a uni-stream opened by
+/// the agent before it answers `terminal.open`.
+pub struct TerminalSession {
+    conn: quinn::Connection,
+    id: String,
+    recv: quinn::RecvStream,
+}
+
+impl TerminalSession {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn connection(&self) -> quinn::Connection {
+        self.conn.clone()
+    }
+
+    pub async fn write(&self, data: &[u8]) -> Result<()> {
+        terminal_write(&self.conn, &self.id, data).await
+    }
+
+    pub async fn resize(&self, cols: u32, rows: u32) -> Result<()> {
+        terminal_resize(&self.conn, &self.id, cols, rows).await
+    }
+
+    /// Next chunk of shell output; the agent ends the stream after `done`.
+    pub async fn next_frame(&mut self) -> Result<TerminalFrame> {
+        let bytes = framing::read_frame(&mut self.recv, CONTROL_MAX).await?;
+        TerminalFrame::decode(bytes.as_slice()).map_err(|e| Error::Protocol(format!("terminal frame: {e}")))
+    }
+
+    /// Ask the agent to close the shell and drop the connection.
+    pub async fn close(self) -> Result<()> {
+        let result = terminal_close(&self.conn, &self.id).await;
+        self.conn.close(0u32.into(), b"terminal closed");
+        result
     }
 }

@@ -6,11 +6,18 @@ use tauri::{Manager, State};
 use tokio::sync::Mutex;
 
 use teasup_master_core::{
-    AgentEntry, Catalog, ConnectionSettings, ControlInput, InterfaceInfo, MasterCore, PingResult, WolResult,
+    AgentEntry, Catalog, ConnectionSettings, ControlInput, ExecRow, InterfaceInfo, MasterCore, PingResult,
+    WolResult,
 };
 
 struct ControlSlot {
     conn: quinn::Connection,
+    stop: tokio::sync::oneshot::Sender<()>,
+}
+
+struct TerminalSlot {
+    conn: quinn::Connection,
+    id: String,
     stop: tokio::sync::oneshot::Sender<()>,
 }
 
@@ -19,6 +26,7 @@ struct AppState {
     fingerprint: String,
     previews: Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<()>>>,
     controls: Mutex<std::collections::HashMap<String, ControlSlot>>,
+    terminals: Mutex<std::collections::HashMap<String, TerminalSlot>>,
 }
 
 #[tauri::command]
@@ -330,6 +338,198 @@ async fn stop_control(state: State<'_, AppState>, ticket: String) -> Result<(), 
     Ok(())
 }
 
+#[tauri::command]
+fn open_terminal(app: tauri::AppHandle, id: String, name: String) -> Result<(), String> {
+    let target = serde_json::json!({ "id": id, "name": name }).to_string();
+    if let Some(win) = app.get_webview_window("terminal") {
+        win.eval(format!(
+            "window.__teasupSetTarget && window.__teasupSetTarget({target})"
+        ))
+        .map_err(|e| e.to_string())?;
+        win.set_title(&format!("TeaSup — терминал: {name}"))
+            .map_err(|e| e.to_string())?;
+        win.show().map_err(|e| e.to_string())?;
+        let _ = win.set_focus();
+        return Ok(());
+    }
+    let script = format!("window.__TEASUP_TERMINAL = {target};");
+    tauri::WebviewWindowBuilder::new(&app, "terminal", tauri::WebviewUrl::App("terminal.html".into()))
+        .title(format!("TeaSup — терминал: {name}"))
+        .inner_size(920.0, 620.0)
+        .initialization_script(&script)
+        .build()
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn terminal_open(
+    state: State<'_, AppState>,
+    id: String,
+    ticket: String,
+    shell: String,
+    cols: u32,
+    rows: u32,
+    frames: tauri::ipc::Channel<tauri::ipc::Response>,
+) -> Result<(), String> {
+    let addr = agent_addr(&state, &id).await?;
+    if state.terminals.lock().await.len() >= 4 {
+        return Err("terminal limit".into());
+    }
+    let mut term = tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        state.core.terminal_open(addr, &shell, cols, rows),
+    )
+    .await
+    .map_err(|_| "terminal open timeout".to_string())?
+    .map_err(|e| e.to_string())?;
+    let conn = term.connection();
+    let term_id = term.id().to_string();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    state.terminals.lock().await.insert(
+        ticket.clone(),
+        TerminalSlot {
+            conn: conn.clone(),
+            id: term_id.clone(),
+            stop: tx,
+        },
+    );
+    let stream = async {
+        loop {
+            let frame = term.next_frame().await.map_err(|e| e.to_string())?;
+            // Packet: 0 = shell bytes, 1 = exit code (i32 LE).
+            let mut packet = Vec::with_capacity(1 + frame.data.len());
+            packet.push(if frame.done { 1 } else { 0 });
+            if frame.done {
+                packet.extend_from_slice(&frame.exit_code.to_le_bytes());
+            } else {
+                packet.extend_from_slice(&frame.data);
+            }
+            frames
+                .send(tauri::ipc::Response::new(packet))
+                .map_err(|e| e.to_string())?;
+            if frame.done {
+                return Ok(());
+            }
+        }
+    };
+    let result: Result<(), String> = tokio::select! {
+        _ = rx => {
+            let _ = teasup_master_core::terminal_close(&conn, &term_id).await;
+            Ok(())
+        }
+        r = stream => r,
+    };
+    state.terminals.lock().await.remove(&ticket);
+    result
+}
+
+async fn terminal_slot(state: &AppState, ticket: &str) -> Result<(quinn::Connection, String), String> {
+    let map = state.terminals.lock().await;
+    let slot = map.get(ticket).ok_or("terminal not active")?;
+    Ok((slot.conn.clone(), slot.id.clone()))
+}
+
+#[tauri::command]
+async fn terminal_write(state: State<'_, AppState>, ticket: String, data: String) -> Result<(), String> {
+    let (conn, id) = terminal_slot(&state, &ticket).await?;
+    teasup_master_core::terminal_write(&conn, &id, data.as_bytes())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn terminal_resize(
+    state: State<'_, AppState>,
+    ticket: String,
+    cols: u32,
+    rows: u32,
+) -> Result<(), String> {
+    let (conn, id) = terminal_slot(&state, &ticket).await?;
+    teasup_master_core::terminal_resize(&conn, &id, cols, rows)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn terminal_close(state: State<'_, AppState>, ticket: String) -> Result<(), String> {
+    if let Some(slot) = state.terminals.lock().await.remove(&ticket) {
+        let _ = slot.stop.send(());
+    }
+    Ok(())
+}
+
+fn exec_failed(id: String, name: String, message: String) -> ExecRow {
+    ExecRow {
+        id,
+        name,
+        ok: false,
+        exit_code: -1,
+        timed_out: false,
+        truncated: false,
+        stdout: String::new(),
+        stderr: String::new(),
+        message,
+    }
+}
+
+#[tauri::command]
+async fn exec_agents(
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+    shell: String,
+    script: String,
+    timeout: Option<u32>,
+) -> Result<Vec<ExecRow>, String> {
+    let mut set = tokio::task::JoinSet::new();
+    for id in ids {
+        let core = state.core.clone();
+        let shell = shell.clone();
+        let script = script.clone();
+        let timeout = timeout.unwrap_or(0);
+        set.spawn(async move {
+            let agent = match core.get_agent(&id).await {
+                Some(a) => a,
+                None => return exec_failed(id, String::new(), "unknown agent".into()),
+            };
+            let name = agent.name.clone();
+            let addr = match tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                MasterCore::resolve_agent(&agent),
+            )
+            .await
+            {
+                Ok(Ok(a)) => a,
+                Ok(Err(e)) => return exec_failed(id, name, e.to_string()),
+                Err(_) => return exec_failed(id, name, "resolve timeout".into()),
+            };
+            match core.terminal_exec(addr, &shell, &script, timeout).await {
+                Ok(r) => ExecRow {
+                    id,
+                    name,
+                    ok: true,
+                    exit_code: r.exit_code,
+                    timed_out: r.timed_out,
+                    truncated: r.truncated,
+                    stdout: String::from_utf8_lossy(&r.stdout).into_owned(),
+                    stderr: String::from_utf8_lossy(&r.stderr).into_owned(),
+                    message: String::new(),
+                },
+                Err(e) => exec_failed(id, name, e.to_string()),
+            }
+        });
+    }
+    let mut rows = Vec::new();
+    while let Some(joined) = set.join_next().await {
+        match joined {
+            Ok(row) => rows.push(row),
+            Err(e) => return Err(format!("exec task failed: {e}")),
+        }
+    }
+    rows.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+    Ok(rows)
+}
+
 fn main() {
     let keys_dir = std::env::var("TEASUP_MASTER_KEYS")
         .map(std::path::PathBuf::from)
@@ -340,6 +540,7 @@ fn main() {
         core: Arc::new(core),
         previews: Mutex::default(),
         controls: Mutex::default(),
+        terminals: Mutex::default(),
     };
 
     tauri::Builder::default()
@@ -353,6 +554,12 @@ fn main() {
             input_lock,
             input_lock_state,
             open_control,
+            open_terminal,
+            terminal_open,
+            terminal_write,
+            terminal_resize,
+            terminal_close,
+            exec_agents,
             list_agents,
             add_agent,
             remove_agent,

@@ -12,6 +12,7 @@ function createCard(agent) {
     <button class="ping">Ping</button>
     <button class="watch">Просмотр</button>
     <button class="control">Управление</button>
+    <button class="terminal">Терминал</button>
     <button class="wake">Включить</button>
     <span class="status muted"></span>
     <div class="video muted" role="status"></div>`;
@@ -46,6 +47,14 @@ function createCard(agent) {
   find(".control").onclick = () => {
     card.stopPreview();
     invoke("open_control", { id, name }).catch(e => {
+      const status = find(".status");
+      status.textContent = String(e);
+      status.className = "status fail";
+    });
+  };
+  find(".terminal").onclick = () => {
+    card.stopPreview();
+    invoke("open_terminal", { id, name }).catch(e => {
       const status = find(".status");
       status.textContent = String(e);
       status.className = "status fail";
@@ -138,5 +147,85 @@ byId("discover").onclick = async () => {
   await invoke("discover", { timeoutMs: 1500 });
   await refresh();
 };
+
+const execDialog = byId("exec");
+const execStatus = byId("exec-status");
+let execBusy = false;
+
+function setExecStatus(text, cls = "muted") {
+  execStatus.textContent = text;
+  execStatus.className = cls;
+}
+
+byId("exec-open").onclick = async () => {
+  const list = await invoke("list_agents");
+  const box = byId("exec-agents");
+  if (!list.length) {
+    setExecStatus("Список ПК пуст — добавьте компьютеры в настройках", "fail");
+  } else {
+    setExecStatus("");
+  }
+  box.replaceChildren(...list.map(agent => {
+    const label = document.createElement("label");
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.value = agent.id;
+    cb.checked = true;
+    label.append(cb, document.createTextNode(agent.name));
+    return label;
+  }));
+  byId("exec-result").querySelector("tbody").replaceChildren();
+  execDialog.showModal();
+};
+
+byId("exec-cancel").onclick = () => execDialog.close();
+byId("exec-all").onclick = () => {
+  const boxes = [...byId("exec-agents").querySelectorAll("input")];
+  const selectAll = boxes.some(b => !b.checked);
+  for (const b of boxes) b.checked = selectAll;
+};
+
+function renderExecRows(rows) {
+  const tbody = byId("exec-result").querySelector("tbody");
+  tbody.replaceChildren(...rows.map(row => {
+    const tr = document.createElement("tr");
+    tr.className = row.ok && row.exit_code === 0 && !row.timed_out ? "ok" : "fail";
+    const name = document.createElement("td");
+    name.textContent = row.name || row.id;
+    const code = document.createElement("td");
+    code.textContent = row.ok ? (row.timed_out ? "тайм-аут" : String(row.exit_code)) : "—";
+    const out = document.createElement("td");
+    out.className = "out";
+    out.textContent = [row.message, row.stdout, row.stderr].filter(Boolean).join("\n");
+    if (row.truncated) out.textContent += "\n[вывод обрезан]";
+    tr.append(name, code, out);
+    return tr;
+  }));
+}
+
+byId("exec-run").onclick = async () => {
+  if (execBusy) return;
+  const ids = [...byId("exec-agents").querySelectorAll("input:checked")].map(b => b.value);
+  const script = byId("exec-script").value;
+  if (!ids.length) return setExecStatus("Выберите хотя бы один компьютер", "fail");
+  if (!script.trim()) return setExecStatus("Введите команду", "fail");
+  const timeout = Number(byId("exec-timeout").value) || 60;
+  execBusy = true;
+  byId("exec-run").disabled = true;
+  const started = performance.now();
+  setExecStatus(`Выполняется на ${ids.length} ПК…`);
+  try {
+    const rows = await invoke("exec_agents", { ids, shell: byId("exec-shell").value, script, timeout });
+    renderExecRows(rows);
+    const clean = rows.filter(r => r.ok && r.exit_code === 0 && !r.timed_out).length;
+    setExecStatus(`Готово за ${Math.round((performance.now() - started) / 100) / 10} с: без ошибок ${clean} из ${rows.length}`);
+  } catch (e) {
+    setExecStatus(String(e), "fail");
+  } finally {
+    execBusy = false;
+    byId("exec-run").disabled = false;
+  }
+};
+
 invoke("master_fingerprint").then(fp => { byId("fp").textContent = fp; });
 refresh();

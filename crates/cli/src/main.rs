@@ -11,7 +11,7 @@ use teasup_transport::{client_endpoint, connect, framing};
 
 fn usage() {
     eprintln!(
-        "usage:\n  teasup-cli keygen <name> --dir <dir>        generate identity+self-signed cert\n  teasup-cli whoami <name> --dir <dir>        print identity fingerprint\n  teasup-cli ping <addr> --keys-dir <dir> [--service <name>] [--master <name>]\n  teasup-cli monitors <addr> --keys-dir <dir>  list agent monitors (index|width|height|x|y|primary|name)\n  teasup-cli preview <addr> --keys-dir <dir> [--mode MONITOR|CONTROL] [--monitor N] [--width 480] [--fps 3] [--frames 3]\n"
+        "usage:\n  teasup-cli keygen <name> --dir <dir>        generate identity+self-signed cert\n  teasup-cli whoami <name> --dir <dir>        print identity fingerprint\n  teasup-cli ping <addr> --keys-dir <dir> [--service <name>] [--master <name>]\n  teasup-cli monitors <addr> --keys-dir <dir>  list agent monitors (index|width|height|x|y|primary|name)\n  teasup-cli preview <addr> --keys-dir <dir> [--mode MONITOR|CONTROL] [--monitor N] [--width 480] [--fps 3] [--frames 3]\n  teasup-cli exec <addr> --keys-dir <dir> [--shell powershell|cmd] [--timeout 60] <script…>\n"
     );
 }
 
@@ -87,6 +87,40 @@ async fn main() -> anyhow::Result<()> {
                 );
             }
         }
+        "exec" => {
+            let (_ep, conn) = connect_agent(&args).await?;
+            let shell = flag_string(&args, "--shell").unwrap_or_else(|| "powershell".into());
+            let timeout_sec = flag_num(&args, "--timeout")?.unwrap_or(0u32);
+            let script = script_args(&args).join(" ");
+            if script.trim().is_empty() {
+                anyhow::bail!("missing script");
+            }
+            let req = teasup_protocol::TerminalExec {
+                shell,
+                script,
+                timeout_sec,
+            };
+            let resp = request(
+                &conn,
+                teasup_protocol::request(module::TERMINAL, action::EXEC, req.encode_to_vec()),
+            )
+            .await?;
+            let result = teasup_protocol::TerminalExecResult::decode(response_payload(resp)?.as_slice())?;
+            print!("{}", String::from_utf8_lossy(&result.stdout));
+            eprint!("{}", String::from_utf8_lossy(&result.stderr));
+            if result.truncated {
+                eprintln!("[output truncated]");
+            }
+            if result.timed_out {
+                eprintln!("[timed out]");
+            }
+            println!("exit code: {}", result.exit_code);
+            std::process::exit(if result.exit_code == 0 && !result.timed_out {
+                0
+            } else {
+                1
+            });
+        }
         other => {
             eprintln!("unknown command: {other}");
             usage();
@@ -107,6 +141,22 @@ fn flag_string(args: &[String], name: &str) -> Option<String> {
         .position(|a| a == name)
         .and_then(|i| args.get(i + 1))
         .cloned()
+}
+
+/// Everything after `<addr>` that is not a known option or its value.
+fn script_args(args: &[String]) -> Vec<String> {
+    const VALUED: [&str; 5] = ["--keys-dir", "--master", "--service", "--shell", "--timeout"];
+    let mut out = Vec::new();
+    let mut i = 3;
+    while i < args.len() {
+        if VALUED.contains(&args[i].as_str()) {
+            i += 2;
+            continue;
+        }
+        out.push(args[i].clone());
+        i += 1;
+    }
+    out
 }
 
 fn load_or_create(dir: &PathBuf, name: &str) -> anyhow::Result<Identity> {

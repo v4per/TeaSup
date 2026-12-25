@@ -3948,6 +3948,7 @@ dependencies = [
  "anyhow",
  "prost",
  "quinn",
+ "sha2 0.10.9",
  "teasup-common",
  "teasup-crypto",
  "teasup-discovery",

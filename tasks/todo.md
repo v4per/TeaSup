@@ -99,10 +99,12 @@
 - [ ] Пункты SPEC §10 (CONTROL, INPUT LOCK) выполнены.
 
 ## Phase 5: P1 pedagogical modules
-- [ ] **T15. terminal (SYSTEM)** — ConPTY `CreatePseudoConsole`+`CreateProcessW` (токен службы), `open/write/resize/close/exec`, xterm.js, таблица результатов; audit.
+- [x] **T15. terminal (SYSTEM)** — ConPTY `CreatePseudoConsole`+`CreateProcessW` (токен службы), `open/write/resize/close/exec`, xterm.js, таблица результатов; audit.
   - Acceptance: интерактивный PowerShell/CMD; mass `exec` на 13 ПК собирает stdout/stderr/exit; только privileged.
   - Verify: ручной e2e; `cargo test -p mod-terminal`.
   - Files: `crates/modules/mod-terminal/src/*`, `crates/service/src`, `ui/src/Terminal*`.
+  - Сделано 25.12.2026: `crates/service/src/terminal.rs` (ConPTY, `exec` через временные файлы, лимит 64 КБ на поток, тайм-аут), allow-list с привилегиями (`auth.rs`), `audit.log` (`audit.rs`), uni-stream `terminal/<id>`, `MasterCore::{terminal_open,terminal_exec}` + `TerminalSession`, Tauri-команды `open_terminal/terminal_open/terminal_write/terminal_resize/terminal_close/exec_agents`, окно `ui/terminal.{html,js}` (xterm.js в `ui/vendor/`), панель массовой команды в главном окне, CLI `exec`. Проверено локально: unit-тесты ConPTY/exec, privileged-тест, live `terminal_exec_roundtrip` и `terminal_interactive_roundtrip` (`#[ignore]`), CLI `exec` (stdout/stderr/exit 3, audit). Не проверено: окно терминала и массовая команда кликами, 13 ПК, SYSTEM-служба.
+  - Примечание: в `UpdateProcThreadAttribute` для `PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE` передаётся сам HPCON, а не указатель на него (как в сэмпле EchoCon); иначе ConPTY создаётся, но вывода нет.
 - [ ] **T16. net-control (firewall + WHITELIST)** — `INetFwPolicy2` (block/allow, app rules), DNS-прокси `127.0.0.1:53`, `set_filter_mode` BLACKLIST|WHITELIST (domain+app, пустой allow-list защита), `block_domain/unblock_domain`, `block_app/unblock_app`, `state.json`.
   - Acceptance: интернет выключен при живом control; WHITELIST пропускает только allow; изменение списка мгновенно.
   - Verify: ручной e2e; `cargo test -p mod-firewall`; особо проверить SYSTEM-исключения.

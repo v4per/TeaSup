@@ -80,10 +80,12 @@ async fn master_ping_roundtrip() {
         dir.join("state.json"),
         None,
     ));
+    let audit = teasup_service::audit::Audit::new(&dir);
+    let host = teasup_service::Host { auth, audit };
     let _server = tokio::spawn(async move {
         if let Some(incoming) = ep.accept().await {
             if let Ok(conn) = incoming.await {
-                serve_connection(conn, auth, None, lock).await;
+                serve_connection(conn, host, None, lock).await;
             }
         }
     });
@@ -407,4 +409,91 @@ fn discovery_does_not_duplicate_or_overwrite_manual_fields() {
     // Simulated discovery result would only fill the fingerprint if empty.
     assert_eq!(existing.name, "ПК 01");
     assert!(existing.mac.is_some());
+}
+
+#[tokio::test]
+#[ignore = "spawns a live teasup-service; build workspace first"]
+async fn terminal_exec_roundtrip() {
+    use std::time::Duration;
+    let dir = std::env::temp_dir().join(format!("teasup-term-exec-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let core = MasterCore::new(&dir).unwrap();
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let addr = socket.local_addr().unwrap();
+    drop(socket);
+    let exe = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/teasup-service.exe");
+    let mut service = tokio::process::Command::new(exe)
+        .args(["--monitor", "--listen", &addr.to_string(), "--keys-dir"])
+        .arg(&dir)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(30), async {
+        core.terminal_exec(
+            addr,
+            "cmd",
+            "echo out-line\r\necho err-line 1>&2\r\nexit /b 5\r\n",
+            20,
+        )
+        .await
+        .unwrap()
+    })
+    .await
+    .unwrap();
+    let _ = service.kill().await;
+    assert!(String::from_utf8_lossy(&result.stdout).contains("out-line"));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("err-line"));
+    assert_eq!(result.exit_code, 5);
+    assert!(!result.timed_out);
+    for file in ["master.seed", "service.seed"] {
+        let _ = std::fs::remove_file(dir.join(file));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+#[ignore = "spawns a live teasup-service with an interactive ConPTY shell"]
+async fn terminal_interactive_roundtrip() {
+    use std::time::Duration;
+    let dir = std::env::temp_dir().join(format!("teasup-term-pty-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let core = MasterCore::new(&dir).unwrap();
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let addr = socket.local_addr().unwrap();
+    drop(socket);
+    let exe = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/teasup-service.exe");
+    let mut service = tokio::process::Command::new(exe)
+        .args(["--monitor", "--listen", &addr.to_string(), "--keys-dir"])
+        .arg(&dir)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(30), async {
+        let mut term = core.terminal_open(addr, "cmd", 80, 24).await.unwrap();
+        term.write(b"echo teasup-interactive-marker\r\n").await.unwrap();
+        term.resize(100, 40).await.unwrap();
+        let mut seen = Vec::new();
+        loop {
+            let frame = term.next_frame().await.unwrap();
+            let done = frame.done;
+            seen.extend_from_slice(&frame.data);
+            if done || String::from_utf8_lossy(&seen).contains("teasup-interactive-marker") {
+                break;
+            }
+        }
+        term.close().await.unwrap();
+        seen
+    })
+    .await
+    .unwrap();
+    let _ = service.kill().await;
+    assert!(
+        String::from_utf8_lossy(&result).contains("teasup-interactive-marker"),
+        "got {} bytes",
+        result.len()
+    );
+    for file in ["master.seed", "service.seed"] {
+        let _ = std::fs::remove_file(dir.join(file));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

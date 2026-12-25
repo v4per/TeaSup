@@ -1,0 +1,44 @@
+syntax = "proto3";
+package teasup.v1;
+
+// Start an interactive ConPTY shell (service token, SYSTEM when installed).
+message TerminalOpen {
+  // "powershell" or "cmd".
+  string shell = 1;
+  uint32 cols = 2;
+  uint32 rows = 3;
+}
+
+// Bytes typed into the pseudoconsole (terminal.write).
+message TerminalData {
+  bytes data = 1;
+}
+
+message TerminalResize {
+  uint32 cols = 1;
+  uint32 rows = 2;
+}
+
+// One-shot non-interactive script: stdout/stderr are collected separately.
+message TerminalExec {
+  string shell = 1;
+  string script = 2;
+  // Clamped to 1..=600 seconds; 0 means the default (60).
+  uint32 timeout_sec = 3;
+}
+
+message TerminalExecResult {
+  int32 exit_code = 1;
+  bytes stdout = 2;
+  bytes stderr = 3;
+  bool timed_out = 4;
+  // Output exceeded the per-stream cap and was cut.
+  bool truncated = 5;
+}
+
+// Chunk on the `terminal/<id>` uni-stream; `done` ends the stream.
+message TerminalFrame {
+  bytes data = 1;
+  bool done = 2;
+  int32 exit_code = 3;
+}
