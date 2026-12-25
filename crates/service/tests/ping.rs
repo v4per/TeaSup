@@ -59,7 +59,11 @@ async fn spawn_server(
         None,
     ));
     let audit = teasup_service::audit::Audit::new(dir);
-    let host = teasup_service::Host { auth, audit };
+    let host = teasup_service::Host {
+        auth,
+        audit,
+        keys_dir: dir.to_path_buf(),
+    };
     let server = tokio::spawn(async move {
         if let Some(incoming) = ep.accept().await {
             if let Ok(conn) = incoming.await {
@@ -284,6 +288,51 @@ async fn terminal_requires_privileged_master() {
         Some(teasup_protocol::pb::envelope::Body::Response(r)) => {
             assert_eq!(r.code, -1);
             assert_eq!(r.message, "forbidden: privileged master required");
+        }
+        _ => panic!("expected response"),
+    }
+    conn.close(0u32.into(), b"done");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn network_mutation_is_disabled_for_privileged_master() {
+    let dir = std::env::temp_dir().join(format!("teasup-svc-network-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // Even a privileged master must not change host networking yet.
+    let master_id =
+        teasup_crypto::store::load_or_create_identity(&dir.join("master.seed").to_string_lossy()).unwrap();
+    std::fs::write(
+        dir.join("allowed_masters.txt"),
+        format!("{} privileged\n", master_id.fingerprint()),
+    )
+    .unwrap();
+    let (bound, service_tls, master_tls, _server) = spawn_server(&dir).await;
+    let client = client_endpoint(&master_tls, &service_tls.cert_der).unwrap();
+    let conn = connect(&client, bound).await.unwrap();
+    authenticate(&conn, &master_id.fingerprint()).await.unwrap();
+
+    let (mut send, mut recv) = conn.open_bi().await.unwrap();
+    let env = teasup_protocol::request(module::NETWORK, action::BLOCK_INTERNET, Vec::new());
+    let mut bytes = Vec::new();
+    env.encode(&mut bytes).unwrap();
+    framing::write_frame(&mut send, &bytes, CONTROL_MAX)
+        .await
+        .unwrap();
+    send.finish().unwrap();
+    let reply = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        framing::read_frame(&mut recv, CONTROL_MAX),
+    )
+    .await
+    .expect("read timeout")
+    .unwrap();
+    let resp = teasup_protocol::Envelope::decode(reply.as_slice()).unwrap();
+    match resp.body {
+        Some(teasup_protocol::pb::envelope::Body::Response(r)) => {
+            assert_eq!(r.code, -1);
+            assert_eq!(r.message, "network control unavailable: recovery not implemented");
         }
         _ => panic!("expected response"),
     }

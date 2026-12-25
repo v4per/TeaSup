@@ -3821,7 +3821,7 @@ dependencies = [
 
 [[package]]
 name = "teasup-capture"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "teasup-common",
  "teasup-video",
@@ -3831,7 +3831,7 @@ dependencies = [
 
 [[package]]
 name = "teasup-cli"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "prost",
@@ -3845,7 +3845,7 @@ dependencies = [
 
 [[package]]
 name = "teasup-common"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "thiserror 2.0.24",
@@ -3855,7 +3855,7 @@ dependencies = [
 
 [[package]]
 name = "teasup-crypto"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ed25519-dalek",
  "rand 0.8.8",
@@ -3871,7 +3871,7 @@ dependencies = [
 
 [[package]]
 name = "teasup-discovery"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "mdns-sd",
  "serde",
@@ -3880,7 +3880,7 @@ dependencies = [
 
 [[package]]
 name = "teasup-ipc"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "prost",
  "teasup-common",
@@ -3892,7 +3892,7 @@ dependencies = [
 
 [[package]]
 name = "teasup-master"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "quinn",
@@ -3910,7 +3910,7 @@ dependencies = [
 
 [[package]]
 name = "teasup-master-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "if-addrs 0.16.0",
  "prost",
@@ -3930,7 +3930,7 @@ dependencies = [
 
 [[package]]
 name = "teasup-protocol"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "prost",
  "prost-build",
@@ -3943,11 +3943,13 @@ dependencies = [
 
 [[package]]
 name = "teasup-service"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "prost",
  "quinn",
+ "serde",
+ "serde_json",
  "sha2 0.10.9",
  "teasup-common",
  "teasup-crypto",
@@ -3965,7 +3967,7 @@ dependencies = [
 
 [[package]]
 name = "teasup-transport"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bytes",
  "prost",
@@ -3981,7 +3983,7 @@ dependencies = [
 
 [[package]]
 name = "teasup-video"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "image",
  "jpeg-encoder",
@@ -3991,7 +3993,7 @@ dependencies = [
 
 [[package]]
 name = "teasup-worker"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "prost",

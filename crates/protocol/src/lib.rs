@@ -11,8 +11,10 @@ pub mod pb {
 pub use codec::{decode_frame, encode_frame, read_frame, write_frame, FrameError};
 pub use constants::{action, module, Action, Module, ProtocolError};
 pub use pb::{
-    Envelope, Event, FileBegin, FileChunk, FileEnd, FileFrame, InputEvent, IpcFrame, MediaFrame, Request,
-    Response, TerminalData, TerminalExec, TerminalExecResult, TerminalFrame, TerminalOpen, TerminalResize,
+    Envelope, Event, FileBegin, FileChunk, FileEnd, FileFrame, InputEvent, IpcFrame, MediaFrame, NetworkApp,
+    NetworkAppRules, NetworkBlockInternet, NetworkDomain, NetworkDomainFilter, NetworkFilterMode,
+    NetworkStatus, Request, Response, TerminalData, TerminalExec, TerminalExecResult, TerminalFrame,
+    TerminalOpen, TerminalResize,
 };
 
 /// Input lock modes (`input.lock` payload): plain hook lock vs. black overlay.

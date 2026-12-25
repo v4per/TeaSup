@@ -7,7 +7,14 @@ edition.workspace = true
 name = "teasup-service"
 path = "src/main.rs"
 
+[[bin]]
+name = "teasup-network-stand"
+path = "src/network_stand.rs"
+required-features = ["network-stand"]
+
 [dependencies]
+serde.workspace = true
+serde_json = "1"
 teasup-common.workspace = true
 teasup-crypto.workspace = true
 teasup-protocol.workspace = true
@@ -32,11 +39,19 @@ windows = { version = "0.62", features = [
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Pipes",
     "Win32_Security",
+    "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
     "Win32_System_IO",
+    "Win32_System_Com",
+    "Win32_System_SystemInformation",
+    "Win32_NetworkManagement_WindowsFirewall",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
 ] }
 
 [features]
 default = ["service"]
 service = ["windows-service"]
+network-stand = []
 

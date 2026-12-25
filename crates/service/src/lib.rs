@@ -13,7 +13,10 @@ use teasup_transport::{framing, server_endpoint};
 pub mod audit;
 pub mod auth;
 pub mod discovery;
+mod network;
+pub mod network_recovery;
 pub mod reconcile;
+pub mod secure_recovery_dir;
 pub mod session;
 mod terminal;
 
@@ -62,6 +65,7 @@ impl Auth {
 pub struct Host {
     pub auth: Auth,
     pub audit: audit::Audit,
+    pub keys_dir: PathBuf,
 }
 
 /// Load or create the service + pinned master identities in `dir`.
@@ -177,6 +181,13 @@ pub async fn serve_connection(
                 send_reply(&mut send, &resp).await;
                 return;
             }
+            if env.module == module::NETWORK
+                && matches!(env.body, Some(teasup_protocol::pb::envelope::Body::Request(_)))
+            {
+                let resp = network::dispatch(&conn2, &env, &payload, &master_fp, &host).await;
+                send_reply(&mut send, &resp).await;
+                return;
+            }
             if env.module == module::INPUT
                 && matches!(env.body, Some(teasup_protocol::pb::envelope::Body::Request(_)))
             {
@@ -280,7 +291,42 @@ async fn input_dispatch(env: &Envelope, payload: &[u8], lock: &reconcile::Reconc
 
 /// Run the QUIC service loop until the process is terminated.
 pub async fn run(cfg: ServiceConfig) -> Result<()> {
-    listen(cfg, None).await
+    listen(cfg, None, None).await
+}
+
+#[cfg(feature = "service")]
+async fn run_with_ready(cfg: ServiceConfig, ready: tokio::sync::oneshot::Sender<()>) -> Result<()> {
+    listen(cfg, None, Some(ready)).await
+}
+
+#[cfg(feature = "service")]
+async fn run_scm(cfg: ServiceConfig, ready: tokio::sync::oneshot::Sender<()>) -> Result<()> {
+    let secure = tokio::task::spawn_blocking(|| -> std::io::Result<_> {
+        let directory = secure_recovery_dir::SecureRecoveryDir::open_or_create()?;
+        let lifecycle = directory.lock_lifecycle()?;
+        if directory.created() {
+            network_recovery::GenerationStore::initialize(directory.path())?;
+        }
+        let mut store = network_recovery::GenerationStore::open(directory.path())?;
+        network_recovery::recover_guarded_if_pending(
+            &directory.path().join("network-recovery.dpapi"),
+            &mut network_recovery::windows_backend::WindowsRestore,
+            &mut store,
+        )?;
+        Ok((directory, lifecycle))
+    })
+    .await
+    .map_err(|error| Error::Internal(format!("recovery initialization task: {error}")))?
+    .map_err(Error::Io)?;
+    // Keep the protected directory handle open until the service stops.
+    let result = run_with_ready(cfg, ready).await;
+    drop(secure);
+    result
+}
+
+#[cfg(feature = "network-stand")]
+pub async fn run_network_stand() -> Result<()> {
+    network::run_stand().await
 }
 
 mod monitor;
@@ -292,10 +338,27 @@ pub async fn run_interactive(cfg: ServiceConfig) -> Result<()> {
     if sid == 0 {
         return Err(Error::InvalidInput("monitor requires interactive session".into()));
     }
-    listen(cfg, Some(sid)).await
+    listen(cfg, Some(sid), None).await
 }
 
-async fn listen(cfg: ServiceConfig, session: Option<u32>) -> Result<()> {
+async fn listen(
+    cfg: ServiceConfig,
+    session: Option<u32>,
+    ready: Option<tokio::sync::oneshot::Sender<()>>,
+) -> Result<()> {
+    let recovery_path = cfg.keys_dir.join("network-recovery.dpapi");
+    // DPAPI authenticates contents for this account, but does not stop replay
+    // of an old journal from a user-writable directory. Fail closed until the
+    // journal location and anti-replay guarantees are enforced.
+    match std::fs::symlink_metadata(&recovery_path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(Error::Io(error)),
+        Ok(_) => {
+            return Err(Error::Internal(
+                "pending network recovery: secure journal storage and operator recovery required".into(),
+            ))
+        }
+    }
     let (service_id, master_id) = load_identities(&cfg.keys_dir)?;
     let auth = Auth::new(&cfg.keys_dir, &master_id)?;
     let service_tls = TlsIdentity::from_identity(&service_id)?;
@@ -327,7 +390,12 @@ async fn listen(cfg: ServiceConfig, session: Option<u32>) -> Result<()> {
     let host = Host {
         auth,
         audit: audit::Audit::new(&cfg.keys_dir),
+        keys_dir: cfg.keys_dir.clone(),
     };
+
+    if let Some(ready) = ready {
+        let _ = ready.send(());
+    }
 
     while let Some(incoming) = ep.accept().await {
         if let Ok(conn) = incoming.await {
@@ -339,3 +407,44 @@ async fn listen(cfg: ServiceConfig, session: Option<u32>) -> Result<()> {
 }
 
 pub mod svc;
+
+#[cfg(all(test, feature = "service"))]
+mod service_start_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn pending_recovery_never_signals_ready() {
+        let dir = std::env::temp_dir().join(format!("teasup-start-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("network-recovery.dpapi"), b"pending").unwrap();
+        let cfg = ServiceConfig {
+            listen: "127.0.0.1:0".parse().unwrap(),
+            keys_dir: dir.clone(),
+        };
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let result = run_with_ready(cfg, sender).await;
+        assert!(result.is_err());
+        assert!(receiver.await.is_err());
+        std::fs::remove_file(dir.join("network-recovery.dpapi")).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn ready_is_sent_after_service_binds() {
+        let dir = std::env::temp_dir().join(format!("teasup-start-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let cfg = ServiceConfig {
+            listen: "127.0.0.1:0".parse().unwrap(),
+            keys_dir: dir.clone(),
+        };
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(run_with_ready(cfg, sender));
+        tokio::time::timeout(std::time::Duration::from_secs(10), receiver)
+            .await
+            .expect("startup timed out")
+            .expect("service exited before readiness");
+        task.abort();
+        let _ = task.await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

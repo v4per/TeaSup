@@ -4,9 +4,8 @@
 
 #[cfg(all(windows, feature = "service"))]
 pub mod windows_service_impl {
-    use crate::{run, ServiceConfig};
+    use crate::{run_scm, ServiceConfig};
     use std::ffi::OsString;
-    use std::sync::mpsc;
     use std::time::Duration;
     use windows_service::service::{
         ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState, ServiceStatus, ServiceType,
@@ -18,7 +17,7 @@ pub mod windows_service_impl {
     const SERVICE_TYPE: ServiceType = ServiceType::OWN_PROCESS;
 
     fn run_service(cfg: ServiceConfig) -> windows_service::Result<()> {
-        let (shutdown_tx, shutdown_rx) = mpsc::channel();
+        let (shutdown_tx, mut shutdown_rx) = tokio::sync::mpsc::unbounded_channel();
         let event_handler = move |control_event| -> ServiceControlHandlerResult {
             match control_event {
                 ServiceControl::Stop | ServiceControl::Shutdown => {
@@ -41,33 +40,47 @@ pub mod windows_service_impl {
             process_id: None,
         })?;
 
-        status_handle.set_service_status(ServiceStatus {
-            service_type: SERVICE_TYPE,
-            current_state: ServiceState::Running,
-            controls_accepted: ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN,
-            exit_code: ServiceExitCode::Win32(0),
-            checkpoint: 0,
-            wait_hint: Duration::from_secs(0),
-            process_id: None,
-        })?;
-
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
             .expect("tokio runtime");
-        let handle = rt.spawn(async move {
-            let _ = run(cfg).await;
+        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+        let mut handle = rt.spawn(run_scm(cfg, ready_tx));
+        let code = rt.block_on(async {
+            tokio::select! {
+                ready = ready_rx => {
+                    if ready.is_err() {
+                        tracing::error!("service failed during startup: {:?}", handle.await);
+                        return 1;
+                    }
+                    if status_handle.set_service_status(ServiceStatus {
+                        service_type: SERVICE_TYPE,
+                        current_state: ServiceState::Running,
+                        controls_accepted: ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN,
+                        exit_code: ServiceExitCode::Win32(0),
+                        checkpoint: 0,
+                        wait_hint: Duration::from_secs(0),
+                        process_id: None,
+                    }).is_err() { handle.abort(); return 1; }
+                    tokio::select! {
+                        _ = shutdown_rx.recv() => { handle.abort(); 0 }
+                        result = &mut handle => {
+                            match result {
+                                Ok(Ok(())) => 0,
+                                other => { tracing::error!("service stopped unexpectedly: {other:?}"); 1 }
+                            }
+                        }
+                    }
+                }
+                _ = shutdown_rx.recv() => { handle.abort(); 0 }
+            }
         });
-
-        // Block until SCM asks to stop.
-        let _ = shutdown_rx.recv();
-        handle.abort();
 
         status_handle.set_service_status(ServiceStatus {
             service_type: SERVICE_TYPE,
             current_state: ServiceState::Stopped,
             controls_accepted: ServiceControlAccept::empty(),
-            exit_code: ServiceExitCode::Win32(0),
+            exit_code: ServiceExitCode::Win32(code),
             checkpoint: 0,
             wait_hint: Duration::from_secs(0),
             process_id: None,

@@ -81,7 +81,11 @@ async fn master_ping_roundtrip() {
         None,
     ));
     let audit = teasup_service::audit::Audit::new(&dir);
-    let host = teasup_service::Host { auth, audit };
+    let host = teasup_service::Host {
+        auth,
+        audit,
+        keys_dir: dir.to_path_buf(),
+    };
     let _server = tokio::spawn(async move {
         if let Some(incoming) = ep.accept().await {
             if let Ok(conn) = incoming.await {

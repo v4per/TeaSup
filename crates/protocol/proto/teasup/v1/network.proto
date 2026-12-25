@@ -1,0 +1,48 @@
+syntax = "proto3";
+package teasup.v1;
+
+// `network.block_internet`: default-deny outbound (master link stays alive).
+message NetworkBlockInternet {
+  bool blocked = 1;
+  bool allow_master = 2;
+}
+
+// `network.set_filter_mode`: BLACKLIST or WHITELIST; `confirm` allows an
+// empty allow-list in WHITELIST mode.
+message NetworkFilterMode {
+  string mode = 1;
+  bool confirm = 2;
+}
+
+// `network.set_domain_filter`: replaces the domain list for `mode`.
+message NetworkDomainFilter {
+  string mode = 1;
+  repeated string domains = 2;
+  bool confirm = 3;
+}
+
+message NetworkDomain {
+  string domain = 1;
+}
+
+message NetworkApp {
+  string app = 1;
+}
+
+message NetworkAppRules {
+  repeated string apps = 1;
+}
+
+// Reply to every `network.*` command.
+message NetworkStatus {
+  bool blocked = 1;
+  string mode = 2;
+  // WHITELIST: allowed domains; BLACKLIST: blocked domains.
+  repeated string domains = 3;
+  // WHITELIST: allowed apps; BLACKLIST: blocked apps.
+  repeated string apps = 4;
+  bool dns_proxy = 5;
+  bool firewall_active = 6;
+  bool allow_master = 7;
+  string master_ip = 8;
+}
